@@ -1,0 +1,55 @@
+{
+  "name": "md-viewer",
+  "productName": "MD Viewer",
+  "version": "1.0.0",
+  "description": "Просмотр и редактирование Markdown-файлов для Windows",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "build:vendor": "node scripts/build-vendor.mjs",
+    "prestart": "npm run build:vendor",
+    "start": "electron .",
+    "predist": "npm run build:vendor",
+    "dist": "electron-builder --win",
+    "dist:portable": "npm run build:vendor && electron-builder --win portable"
+  },
+  "devDependencies": {
+    "@toast-ui/editor": "^3.2.2",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  },
+  "build": {
+    "appId": "local.mdviewer.app",
+    "productName": "MD Viewer",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "build/icon.png"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "md",
+          "markdown"
+        ],
+        "name": "Markdown",
+        "description": "Markdown-документ",
+        "role": "Editor"
+      }
+    ]
+  }
+}

@@ -1,0 +1,208 @@
+:root {
+  --bg: #ffffff;
+  --bg-alt: #f6f7f9;
+  --fg: #1f2328;
+  --muted: #656d76;
+  --border: #d8dee4;
+  --accent: #2f6feb;
+  --accent-fg: #ffffff;
+  --btn-hover: #eaeef2;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+}
+
+:root[data-theme='dark'] {
+  --bg: #1e1f22;
+  --bg-alt: #2b2d31;
+  --fg: #e6e6e6;
+  --muted: #9aa0a6;
+  --border: #3a3d42;
+  --accent: #4c8dff;
+  --accent-fg: #ffffff;
+  --btn-hover: #35383d;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ---------- Панель инструментов ---------- */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 10px;
+  background: var(--bg-alt);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.toolbar .group {
+  display: flex;
+  gap: 4px;
+}
+
+.toolbar .right {
+  margin-left: auto;
+}
+
+button {
+  font: inherit;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: var(--btn-hover);
+}
+
+.segmented {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 2px;
+  background: var(--bg);
+}
+
+.segmented button {
+  border-radius: 5px;
+}
+
+.segmented button.active {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+/* ---------- Рабочая область ---------- */
+
+#workspace {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.pane {
+  position: absolute;
+  inset: 0;
+}
+
+#viewer-wrap {
+  overflow: auto;
+}
+
+#viewer {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 32px 40px 64px;
+}
+
+#viewer .toastui-editor-contents {
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+#viewer.toastui-editor-dark .toastui-editor-contents,
+:root[data-theme='dark'] #viewer .toastui-editor-contents {
+  color: var(--fg);
+}
+
+#editor-wrap {
+  padding: 0;
+}
+
+#editor .toastui-editor-defaultUI {
+  border: none;
+  border-radius: 0;
+}
+
+/* ---------- Приветствие ---------- */
+
+.welcome {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--muted);
+  background: var(--bg);
+}
+
+.welcome h1 {
+  color: var(--fg);
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+.welcome button {
+  border-color: var(--border);
+  margin: 4px;
+}
+
+kbd {
+  font: 12px Consolas, monospace;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 1px 5px;
+  background: var(--bg-alt);
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  color: var(--accent);
+  border: 2px dashed var(--accent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* ---------- Строка состояния ---------- */
+
+.statusbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg-alt);
+  border-top: 1px solid var(--border);
+  flex: none;
+  white-space: nowrap;
+}
+
+#status-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

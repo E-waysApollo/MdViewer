@@ -1,0 +1,20 @@
+'use strict';
+
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+contextBridge.exposeInMainWorld('api', {
+  openDialog: () => ipcRenderer.invoke('dialog:open'),
+  readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
+  saveFile: (payload) => ipcRenderer.invoke('file:save', payload),
+  confirmDiscard: () => ipcRenderer.invoke('confirm-discard'),
+  setDirty: (dirty) => ipcRenderer.send('set-dirty', dirty),
+  setTitle: (title) => ipcRenderer.send('set-title', title),
+  closeConfirmed: () => ipcRenderer.send('close-confirmed'),
+  openExternal: (url) => ipcRenderer.send('open-external', url),
+  openPath: (p) => ipcRenderer.send('open-path', p),
+  reveal: (p) => ipcRenderer.send('reveal', p),
+  getPathForFile: (file) => webUtils.getPathForFile(file),
+  onMenu: (cb) => ipcRenderer.on('menu', (_e, action) => cb(action)),
+  onOpenDoc: (cb) => ipcRenderer.on('open-doc', (_e, doc) => cb(doc)),
+  onRequestOpenPath: (cb) => ipcRenderer.on('request-open-path', (_e, p) => cb(p)),
+});

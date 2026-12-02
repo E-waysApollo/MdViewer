@@ -1,0 +1,286 @@
+'use strict';
+
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeTheme } = require('electron');
+const path = require('path');
+const fs = require('fs/promises');
+const { pathToFileURL } = require('url');
+
+const MD_FILTERS = [
+  { name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mkdn', 'txt'] },
+  { name: 'Все файлы', extensions: ['*'] },
+];
+
+let mainWindow = null;
+let isDirty = false;
+let forceClose = false;
+let pendingFile = findFileArg(process.argv);
+
+function findFileArg(argv) {
+  // Первый аргумент — exe (и в dev-режиме ещё путь к приложению), ищем существующий md-файл.
+  const args = argv.slice(app.isPackaged ? 1 : 2);
+  return args.find((a) => a && !a.startsWith('-') && /\.(md|markdown|mdown|mkd|mkdn|txt)$/i.test(a)) || null;
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1200,
+    height: 800,
+    minWidth: 600,
+    minHeight: 400,
+    title: 'MD Viewer',
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1f22' : '#ffffff',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+
+  // Внешние ссылки открываем в браузере, а не внутри приложения.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (url !== mainWindow.webContents.getURL()) {
+      e.preventDefault();
+      if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+    }
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (pendingFile) {
+      openPath(pendingFile);
+      pendingFile = null;
+    }
+  });
+
+  mainWindow.on('close', async (e) => {
+    if (forceClose || !isDirty) return;
+    e.preventDefault();
+    const choice = await askSaveChanges();
+    if (choice === 'save') {
+      mainWindow.webContents.send('menu', 'save-and-close');
+    } else if (choice === 'discard') {
+      forceClose = true;
+      mainWindow.close();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+async function askSaveChanges() {
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    buttons: ['Сохранить', 'Не сохранять', 'Отмена'],
+    defaultId: 0,
+    cancelId: 2,
+    title: 'Несохранённые изменения',
+    message: 'Сохранить изменения в документе?',
+    detail: 'Если не сохранить, изменения будут потеряны.',
+  });
+  return ['save', 'discard', 'cancel'][response];
+}
+
+async function readDoc(filePath) {
+  const abs = path.resolve(filePath);
+  const raw = await fs.readFile(abs, 'utf8');
+  const text = raw.replace(/^﻿/, '');
+  return {
+    path: abs,
+    name: path.basename(abs),
+    dirUrl: pathToFileURL(path.dirname(abs) + path.sep).href,
+    content: text.replace(/\r\n/g, '\n'),
+    eol: /\r\n/.test(text) ? '\r\n' : '\n',
+  };
+}
+
+async function openPath(filePath) {
+  try {
+    const doc = await readDoc(filePath);
+    app.addRecentDocument(doc.path);
+    mainWindow.webContents.send('open-doc', doc);
+  } catch (err) {
+    dialog.showErrorBox('Не удалось открыть файл', `${filePath}\n\n${err.message}`);
+  }
+}
+
+function send(action) {
+  if (mainWindow) mainWindow.webContents.send('menu', action);
+}
+
+function buildMenu() {
+  const template = [
+    {
+      label: 'Файл',
+      submenu: [
+        { label: 'Новый', accelerator: 'CmdOrCtrl+N', click: () => send('new') },
+        { label: 'Открыть…', accelerator: 'CmdOrCtrl+O', click: () => send('open') },
+        { type: 'separator' },
+        { label: 'Сохранить', accelerator: 'CmdOrCtrl+S', click: () => send('save') },
+        { label: 'Сохранить как…', accelerator: 'CmdOrCtrl+Shift+S', click: () => send('save-as') },
+        { type: 'separator' },
+        { label: 'Показать в проводнике', click: () => send('reveal') },
+        { type: 'separator' },
+        { label: 'Выход', accelerator: 'Alt+F4', role: 'close' },
+      ],
+    },
+    {
+      label: 'Правка',
+      submenu: [
+        { label: 'Отменить', role: 'undo' },
+        { label: 'Повторить', role: 'redo' },
+        { type: 'separator' },
+        { label: 'Вырезать', role: 'cut' },
+        { label: 'Копировать', role: 'copy' },
+        { label: 'Вставить', role: 'paste' },
+        { label: 'Выделить всё', role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'Вид',
+      submenu: [
+        { label: 'Просмотр', accelerator: 'CmdOrCtrl+1', click: () => send('mode-view') },
+        { label: 'Визуальный редактор', accelerator: 'CmdOrCtrl+2', click: () => send('mode-wysiwyg') },
+        { label: 'Редактор Markdown', accelerator: 'CmdOrCtrl+3', click: () => send('mode-markdown') },
+        { type: 'separator' },
+        { label: 'Превью рядом / вкладкой', accelerator: 'CmdOrCtrl+P', click: () => send('toggle-preview') },
+        { type: 'separator' },
+        { label: 'Увеличить', role: 'zoomIn', accelerator: 'CmdOrCtrl+=' },
+        { label: 'Уменьшить', role: 'zoomOut' },
+        { label: 'Сбросить масштаб', role: 'resetZoom' },
+        { type: 'separator' },
+        { label: 'Во весь экран', role: 'togglefullscreen' },
+        { label: 'Инструменты разработчика', role: 'toggleDevTools' },
+      ],
+    },
+    {
+      label: 'Справка',
+      submenu: [
+        {
+          label: 'О программе',
+          click: () =>
+            dialog.showMessageBox(mainWindow, {
+              type: 'info',
+              title: 'О программе',
+              message: `MD Viewer ${app.getVersion()}`,
+              detail: 'Просмотр и редактирование Markdown-файлов.\nElectron + TOAST UI Editor.',
+            }),
+        },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---------- IPC ----------
+
+ipcMain.handle('dialog:open', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: 'Открыть Markdown-файл',
+    properties: ['openFile'],
+    filters: MD_FILTERS,
+  });
+  if (canceled || !filePaths.length) return null;
+  try {
+    const doc = await readDoc(filePaths[0]);
+    app.addRecentDocument(doc.path);
+    return doc;
+  } catch (err) {
+    dialog.showErrorBox('Не удалось открыть файл', err.message);
+    return null;
+  }
+});
+
+ipcMain.handle('file:read', async (_e, filePath) => {
+  try {
+    const doc = await readDoc(filePath);
+    app.addRecentDocument(doc.path);
+    return doc;
+  } catch (err) {
+    dialog.showErrorBox('Не удалось открыть файл', `${filePath}\n\n${err.message}`);
+    return null;
+  }
+});
+
+ipcMain.handle('file:save', async (_e, { filePath, content, eol, saveAs, suggestedName }) => {
+  let target = filePath;
+  if (!target || saveAs) {
+    const { canceled, filePath: chosen } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Сохранить Markdown-файл',
+      defaultPath: target || suggestedName || 'Без названия.md',
+      filters: MD_FILTERS,
+    });
+    if (canceled || !chosen) return null;
+    target = chosen;
+  }
+  try {
+    const out = eol === '\r\n' ? content.replace(/\r?\n/g, '\r\n') : content;
+    await fs.writeFile(target, out, 'utf8');
+    app.addRecentDocument(target);
+    return {
+      path: target,
+      name: path.basename(target),
+      dirUrl: pathToFileURL(path.dirname(target) + path.sep).href,
+    };
+  } catch (err) {
+    dialog.showErrorBox('Не удалось сохранить файл', `${target}\n\n${err.message}`);
+    return null;
+  }
+});
+
+ipcMain.handle('confirm-discard', () => askSaveChanges());
+
+ipcMain.on('set-dirty', (_e, dirty) => {
+  isDirty = !!dirty;
+  if (mainWindow) mainWindow.setDocumentEdited(isDirty);
+});
+
+ipcMain.on('set-title', (_e, title) => {
+  if (mainWindow) mainWindow.setTitle(title);
+});
+
+ipcMain.on('close-confirmed', () => {
+  forceClose = true;
+  if (mainWindow) mainWindow.close();
+});
+
+ipcMain.on('open-external', (_e, url) => {
+  if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+});
+
+ipcMain.on('open-path', (_e, p) => {
+  shell.openPath(p);
+});
+
+ipcMain.on('reveal', (_e, p) => {
+  if (p) shell.showItemInFolder(p);
+});
+
+// ---------- Жизненный цикл ----------
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (_e, argv) => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    const file = findFileArg(argv);
+    if (file) mainWindow.webContents.send('request-open-path', file);
+  });
+
+  app.whenReady().then(() => {
+    buildMenu();
+    createWindow();
+  });
+
+  app.on('window-all-closed', () => app.quit());
+}

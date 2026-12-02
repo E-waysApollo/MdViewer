@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob: file:; media-src * file:; font-src 'self' data:"
+    />
+    <base id="doc-base" href="./" />
+    <title>MD Viewer</title>
+    <link rel="stylesheet" href="vendor/toastui-editor.css" />
+    <link rel="stylesheet" href="vendor/toastui-editor-dark.css" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="toolbar">
+      <div class="group">
+        <button id="btn-new" title="Новый (Ctrl+N)">Новый</button>
+        <button id="btn-open" title="Открыть (Ctrl+O)">Открыть</button>
+        <button id="btn-save" title="Сохранить (Ctrl+S)">Сохранить</button>
+      </div>
+
+      <div class="segmented" role="tablist" aria-label="Режим">
+        <button data-mode="view" title="Просмотр (Ctrl+1)">Просмотр</button>
+        <button data-mode="wysiwyg" title="Редактирование без разметки (Ctrl+2)">Визуальный</button>
+        <button data-mode="markdown" title="Редактирование с разметкой (Ctrl+3)">Markdown</button>
+      </div>
+
+      <div class="group right">
+        <button id="btn-preview" title="Превью рядом / вкладкой (Ctrl+P)">Превью: рядом</button>
+      </div>
+    </header>
+
+    <main id="workspace">
+      <section id="viewer-wrap" class="pane">
+        <article id="viewer"></article>
+      </section>
+      <section id="editor-wrap" class="pane hidden">
+        <div id="editor"></div>
+      </section>
+
+      <div id="welcome" class="welcome">
+        <h1>MD Viewer</h1>
+        <p>Откройте Markdown-файл (<kbd>Ctrl</kbd>+<kbd>O</kbd>) или перетащите его в окно.</p>
+        <p>
+          <button id="welcome-open">Открыть файл…</button>
+          <button id="welcome-new">Создать новый</button>
+        </p>
+      </div>
+
+      <div id="drop-overlay" class="drop-overlay hidden">Отпустите, чтобы открыть файл</div>
+    </main>
+
+    <footer class="statusbar">
+      <span id="status-path">Новый документ</span>
+      <span id="status-info"></span>
+    </footer>
+
+    <script src="vendor/toastui-editor.js"></script>
+    <script src="renderer.js"></script>
+  </body>
+</html>
