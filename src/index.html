@@ -32,6 +32,11 @@
       </div>
     </header>
 
+    <div id="tabbar" class="tabbar hidden">
+      <div id="tabs" class="tabs" role="tablist" aria-label="Открытые документы"></div>
+      <button id="tab-new" class="tab-new" title="Новый документ (Ctrl+N)" aria-label="Новый документ">+</button>
+    </div>
+
     <main id="workspace">
       <aside id="outline" class="outline" aria-label="Навигация по заголовкам">
         <div class="outline-header">
@@ -42,14 +47,8 @@
         <div id="outline-empty" class="outline-empty hidden">В документе нет заголовков</div>
       </aside>
 
-      <div id="panes">
-        <section id="viewer-wrap" class="pane">
-          <article id="viewer"></article>
-        </section>
-        <section id="editor-wrap" class="pane hidden">
-          <div id="editor"></div>
-        </section>
-      </div>
+      <!-- Сюда добавляются области документов — по одной на вкладку -->
+      <div id="panes"></div>
 
       <div id="welcome" class="welcome">
         <h1>MD Viewer</h1>

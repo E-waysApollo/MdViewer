@@ -5,10 +5,9 @@
 const $ = (sel) => document.querySelector(sel);
 
 const els = {
-  viewerWrap: $('#viewer-wrap'),
-  viewer: $('#viewer'),
-  editorWrap: $('#editor-wrap'),
-  editor: $('#editor'),
+  panes: $('#panes'),
+  tabbar: $('#tabbar'),
+  tabs: $('#tabs'),
   welcome: $('#welcome'),
   drop: $('#drop-overlay'),
   base: $('#doc-base'),
@@ -22,127 +21,287 @@ const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
 const theme = isDark ? 'dark' : 'light';
 document.documentElement.dataset.theme = theme;
 
-const state = {
-  path: null, // абсолютный путь к файлу или null для нового документа
-  name: 'Без названия.md',
-  dirUrl: null,
-  eol: '\r\n',
-  baseline: '', // текст на момент последней загрузки/сохранения
-  dirty: false,
-  mode: 'view', // view | wysiwyg | markdown
-  hasDoc: false,
-  previewStyle: 'vertical',
+const MD_RE = /\.(md|markdown|mdown|mkd|mkdn)$/i;
+const OPENABLE_RE = /\.(md|markdown|mdown|mkd|mkdn|txt)$/i;
+const MODE_NAMES = { view: 'Просмотр', wysiwyg: 'Визуальный редактор', markdown: 'Markdown' };
+
+const settings = {
+  previewStyle: 'vertical', // общий для всех вкладок
 };
 
-// ---------- Редактор и просмотрщик ----------
+/**
+ * Вкладка = один открытый документ со своим редактором и просмотрщиком,
+ * поэтому история отмены, курсор, прокрутка и режим у каждой свои.
+ * @type {Array<object>}
+ */
+const tabs = [];
+let active = null;
+let tabSeq = 0;
+let untitledSeq = 0;
 
-const editor = new toastui.Editor({
-  el: els.editor,
-  height: '100%',
-  initialEditType: 'markdown',
-  previewStyle: state.previewStyle,
-  hideModeSwitch: true,
-  language: 'ru-RU',
-  theme,
-  usageStatistics: false,
-  autofocus: false,
-  events: {
-    change: () => {
-      updateDirty();
-      scheduleOutlineRefresh();
+// ---------- Вкладки ----------
+
+function createTab(doc, mode = 'view') {
+  const tab = {
+    id: ++tabSeq,
+    path: doc.path,
+    name: doc.name,
+    dirUrl: doc.dirUrl,
+    eol: doc.eol || '\r\n',
+    baseline: '',
+    dirty: false,
+    mode,
+    previewStyle: settings.previewStyle,
+    outlineTimer: null,
+  };
+
+  // Область документа
+  tab.root = document.createElement('div');
+  tab.root.className = 'doc';
+  tab.root.innerHTML = `
+    <section class="pane viewer-wrap"><article class="viewer"></article></section>
+    <section class="pane editor-wrap hidden"><div class="editor-host"></div></section>`;
+  tab.viewerWrap = tab.root.querySelector('.viewer-wrap');
+  tab.viewerEl = tab.root.querySelector('.viewer');
+  tab.editorWrap = tab.root.querySelector('.editor-wrap');
+  tab.editorEl = tab.root.querySelector('.editor-host');
+  els.panes.append(tab.root);
+
+  // Ярлык вкладки
+  tab.tabEl = document.createElement('div');
+  tab.tabEl.className = 'tab';
+  tab.tabEl.setAttribute('role', 'tab');
+  tab.tabEl.innerHTML = '<span class="tab-name"></span><button class="tab-close" aria-label="Закрыть вкладку"></button>';
+  tab.tabEl.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && !e.target.closest('.tab-close')) activateTab(tab);
+  });
+  tab.tabEl.addEventListener('auxclick', (e) => {
+    if (e.button === 1) closeTab(tab); // средняя кнопка мыши
+  });
+  tab.tabEl.querySelector('.tab-close').addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeTab(tab);
+  });
+  els.tabs.append(tab.tabEl);
+
+  tab.editor = new toastui.Editor({
+    el: tab.editorEl,
+    height: '100%',
+    initialEditType: 'markdown',
+    previewStyle: tab.previewStyle,
+    hideModeSwitch: true,
+    language: 'ru-RU',
+    theme,
+    usageStatistics: false,
+    autofocus: false,
+    events: {
+      change: () => {
+        updateDirty(tab);
+        scheduleOutlineRefresh(tab);
+      },
     },
-  },
-});
+  });
 
-const viewer = toastui.Editor.factory({
-  el: els.viewer,
-  viewer: true,
-  initialValue: '',
-  theme,
-  usageStatistics: false,
-});
+  tab.viewer = toastui.Editor.factory({
+    el: tab.viewerEl,
+    viewer: true,
+    initialValue: '',
+    theme,
+    usageStatistics: false,
+  });
 
-function getMarkdown() {
-  return editor.getMarkdown();
+  tab.viewerEl.addEventListener('click', (e) => onViewerLinkClick(tab, e), true);
+
+  tab.editor.setMarkdown(doc.content, false);
+  tab.editor.moveCursorToStart(false);
+  tab.baseline = tab.editor.getMarkdown();
+  renderViewer(tab);
+
+  tabs.push(tab);
+  updateTabLabel(tab);
+  activateTab(tab);
+  setMode(mode);
+  return tab;
 }
 
-function updateDirty() {
-  const dirty = state.hasDoc && getMarkdown() !== state.baseline;
-  if (dirty !== state.dirty) {
-    state.dirty = dirty;
-    window.api.setDirty(dirty);
-    updateTitle();
+function activateTab(tab) {
+  if (!tab) return;
+  const changed = active !== tab;
+  active = tab;
+
+  tabs.forEach((t) => {
+    t.root.classList.toggle('hidden', t !== tab);
+    t.tabEl.classList.toggle('active', t === tab);
+    t.tabEl.setAttribute('aria-selected', String(t === tab));
+  });
+  tab.tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+  if (tab.previewStyle !== settings.previewStyle) {
+    tab.previewStyle = settings.previewStyle;
+    tab.editor.changePreviewStyle(settings.previewStyle);
   }
-  updateStatusInfo();
+
+  setDocBase(tab.dirUrl);
+  updateChrome();
+  if (changed) {
+    buildOutline();
+    if (tab.mode !== 'view') tab.editor.focus();
+  }
 }
 
-function setClean() {
-  state.baseline = getMarkdown();
-  state.dirty = false;
-  window.api.setDirty(false);
+async function closeTab(tab) {
+  if (tab.dirty) {
+    activateTab(tab);
+    if (!(await ensureCanDiscard(tab))) return false;
+  }
+  const idx = tabs.indexOf(tab);
+  if (idx < 0) return true;
+  clearTimeout(tab.outlineTimer);
+  tab.editor.destroy();
+  tab.viewer.destroy();
+  tab.root.remove();
+  tab.tabEl.remove();
+  tabs.splice(idx, 1);
+
+  if (active === tab) {
+    active = null;
+    const next = tabs[idx] || tabs[idx - 1];
+    if (next) activateTab(next);
+    else updateChrome();
+  }
+  reportDirty();
+  return true;
+}
+
+function cycleTab(step) {
+  if (tabs.length < 2 || !active) return;
+  const idx = tabs.indexOf(active);
+  activateTab(tabs[(idx + step + tabs.length) % tabs.length]);
+}
+
+function findTabByPath(p) {
+  if (!p) return null;
+  const key = p.toLowerCase();
+  return tabs.find((t) => t.path && t.path.toLowerCase() === key) || null;
+}
+
+// Пустая несохранённая вкладка «Без названия», которую можно заменить открываемым файлом.
+function isPristine(tab) {
+  return tab && !tab.path && !tab.dirty && tab.editor.getMarkdown() === '';
+}
+
+function updateTabLabel(tab) {
+  tab.tabEl.querySelector('.tab-name').textContent = tab.name;
+  tab.tabEl.title = tab.path || 'Новый документ (не сохранён)';
+  tab.tabEl.classList.toggle('dirty', tab.dirty);
+}
+
+// ---------- Общие элементы окна ----------
+
+function updateChrome() {
+  const tab = active;
+  els.welcome.classList.toggle('hidden', !!tab);
+  els.tabbar.classList.toggle('hidden', !tabs.length);
+  document.body.classList.toggle('no-doc', !tab);
+
+  const mode = tab ? tab.mode : null;
+  els.modeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  els.btnPreview.classList.toggle('hidden', mode !== 'markdown');
+  els.btnPreview.textContent = settings.previewStyle === 'vertical' ? 'Превью: рядом' : 'Превью: вкладкой';
+
   updateTitle();
   updateStatusInfo();
+  if (!tab) {
+    outline.items = [];
+    outlineEls.list.replaceChildren();
+    outlineEls.empty.classList.add('hidden');
+  }
 }
 
 function updateTitle() {
-  const title = state.hasDoc ? `${state.dirty ? '● ' : ''}${state.name} — MD Viewer` : 'MD Viewer';
+  const tab = active;
+  const title = tab ? `${tab.dirty ? '● ' : ''}${tab.name} — MD Viewer` : 'MD Viewer';
   document.title = title;
   window.api.setTitle(title);
-  els.statusPath.textContent = state.hasDoc ? state.path || 'Новый документ (не сохранён)' : '';
+  els.statusPath.textContent = tab ? tab.path || 'Новый документ (не сохранён)' : '';
 }
 
 function updateStatusInfo() {
-  if (!state.hasDoc) {
+  const tab = active;
+  if (!tab) {
     els.statusInfo.textContent = '';
     return;
   }
-  const text = getMarkdown();
+  const text = tab.editor.getMarkdown();
   const words = (text.match(/[\p{L}\p{N}_'-]+/gu) || []).length;
-  const modeName = { view: 'Просмотр', wysiwyg: 'Визуальный редактор', markdown: 'Markdown' }[state.mode];
-  els.statusInfo.textContent = `${modeName} · слов: ${words} · символов: ${text.length}`;
+  const count = tabs.length > 1 ? ` · вкладка ${tabs.indexOf(tab) + 1} из ${tabs.length}` : '';
+  els.statusInfo.textContent = `${MODE_NAMES[tab.mode]} · слов: ${words} · символов: ${text.length}${count}`;
 }
 
 function setDocBase(dirUrl) {
-  state.dirUrl = dirUrl;
-  // Относительные пути картинок и ссылок разрешаются от папки документа.
+  // Относительные пути картинок и ссылок разрешаются от папки активного документа.
   els.base.href = dirUrl || new URL('./', location.href).href;
+}
+
+// ---------- Несохранённые изменения ----------
+
+function updateDirty(tab) {
+  const dirty = tab.editor.getMarkdown() !== tab.baseline;
+  if (dirty !== tab.dirty) {
+    tab.dirty = dirty;
+    updateTabLabel(tab);
+    reportDirty();
+    if (tab === active) updateTitle();
+  }
+  if (tab === active) updateStatusInfo();
+}
+
+function setClean(tab) {
+  tab.baseline = tab.editor.getMarkdown();
+  tab.dirty = false;
+  updateTabLabel(tab);
+  reportDirty();
+  if (tab === active) updateChrome();
+}
+
+function reportDirty() {
+  window.api.setDirty(tabs.some((t) => t.dirty));
 }
 
 // ---------- Режимы ----------
 
 function setMode(mode) {
-  if (!state.hasDoc) return;
-  const wasDirty = state.dirty;
+  const tab = active;
+  if (!tab) return;
+  const wasDirty = tab.dirty;
 
   if (mode === 'view') {
-    renderViewer();
-    els.viewerWrap.classList.remove('hidden');
-    els.editorWrap.classList.add('hidden');
+    renderViewer(tab);
+    tab.viewerWrap.classList.remove('hidden');
+    tab.editorWrap.classList.add('hidden');
   } else {
-    els.viewerWrap.classList.add('hidden');
-    els.editorWrap.classList.remove('hidden');
-    if (editor.isWysiwygMode() !== (mode === 'wysiwyg')) {
-      editor.changeMode(mode, true);
+    tab.viewerWrap.classList.add('hidden');
+    tab.editorWrap.classList.remove('hidden');
+    if (tab.editor.isWysiwygMode() !== (mode === 'wysiwyg')) {
+      tab.editor.changeMode(mode, true);
       // Переключение режима может нормализовать разметку — это не считается правкой.
-      if (!wasDirty) state.baseline = getMarkdown();
+      if (!wasDirty) tab.baseline = tab.editor.getMarkdown();
     }
-    editor.focus();
+    tab.editor.focus();
   }
 
-  state.mode = mode;
-  els.modeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
-  els.btnPreview.classList.toggle('hidden', mode !== 'markdown');
-  updateDirty();
-  updateStatusInfo();
+  tab.mode = mode;
+  updateDirty(tab);
+  updateChrome();
   setActiveHeading(-1);
   outline.lockUntil = 0;
   setTimeout(updateActiveHeading, 0);
 }
 
-function renderViewer() {
-  viewer.setMarkdown(getMarkdown());
-  addHeadingIds(els.viewer);
-  buildOutline();
+function renderViewer(tab) {
+  tab.viewer.setMarkdown(tab.editor.getMarkdown());
+  addHeadingIds(tab.viewerEl);
+  if (tab === active) buildOutline();
 }
 
 function slugify(text) {
@@ -164,6 +323,15 @@ function addHeadingIds(root) {
   });
 }
 
+function togglePreviewStyle() {
+  settings.previewStyle = settings.previewStyle === 'vertical' ? 'tab' : 'vertical';
+  if (active) {
+    active.previewStyle = settings.previewStyle;
+    active.editor.changePreviewStyle(settings.previewStyle);
+  }
+  updateChrome();
+}
+
 // ---------- Навигация по заголовкам ----------
 
 const HEADINGS = 'h1, h2, h3, h4, h5, h6';
@@ -171,7 +339,6 @@ const outline = {
   items: [], // { level, text, button }
   active: -1,
   lockUntil: 0, // пока идёт плавная прокрутка после клика, не трогаем подсветку
-  timer: null,
 };
 
 const outlineEls = {
@@ -187,7 +354,9 @@ function headingText(el) {
 // Список заголовков строим по отрисованному документу (просмотрщику) —
 // так он совпадает с тем, как Markdown разбирает сам редактор.
 function buildOutline() {
-  const headings = [...els.viewer.querySelectorAll(HEADINGS)];
+  const tab = active;
+  if (!tab) return;
+  const headings = [...tab.viewerEl.querySelectorAll(HEADINGS)];
   const minLevel = Math.min(6, ...headings.map((h) => Number(h.tagName[1])));
   const frag = document.createDocumentFragment();
 
@@ -205,7 +374,7 @@ function buildOutline() {
   });
 
   outlineEls.list.replaceChildren(frag);
-  outlineEls.empty.classList.toggle('hidden', !state.hasDoc || outline.items.length > 0);
+  outlineEls.empty.classList.toggle('hidden', outline.items.length > 0);
   // Сохраняем подсветку при перестроении (например, во время правки текста).
   const prev = outline.active;
   outline.active = -1;
@@ -213,28 +382,26 @@ function buildOutline() {
   updateActiveHeading();
 }
 
-function scheduleOutlineRefresh() {
-  clearTimeout(outline.timer);
-  outline.timer = setTimeout(() => {
-    if (!state.hasDoc) return;
+function scheduleOutlineRefresh(tab) {
+  clearTimeout(tab.outlineTimer);
+  tab.outlineTimer = setTimeout(() => {
+    if (!tabs.includes(tab)) return;
     // В режиме редактирования просмотрщик скрыт, но обновляем его ради оглавления.
-    viewer.setMarkdown(getMarkdown());
-    addHeadingIds(els.viewer);
-    buildOutline();
+    renderViewer(tab);
   }, 300);
 }
 
-// Элементы заголовков в активном режиме, в порядке документа.
-function headingElementsForMode(mode) {
-  if (mode === 'view') {
-    return [...els.viewer.querySelectorAll(HEADINGS)].map((el) => ({ el, text: headingText(el) }));
+// Элементы заголовков в текущем режиме активной вкладки, в порядке документа.
+function headingElements(tab) {
+  if (tab.mode === 'view') {
+    return [...tab.viewerEl.querySelectorAll(HEADINGS)].map((el) => ({ el, text: headingText(el) }));
   }
-  if (mode === 'wysiwyg') {
-    const pm = els.editor.querySelector('.toastui-editor-ww-container .ProseMirror');
+  if (tab.mode === 'wysiwyg') {
+    const pm = tab.editorEl.querySelector('.toastui-editor-ww-container .ProseMirror');
     return pm ? [...pm.querySelectorAll(HEADINGS)].map((el) => ({ el, text: headingText(el) })) : [];
   }
   // Markdown: каждая строка — отдельный div внутри .ProseMirror.
-  const pm = els.editor.querySelector('.toastui-editor-md-container .ProseMirror');
+  const pm = tab.editorEl.querySelector('.toastui-editor-md-container .ProseMirror');
   if (!pm) return [];
   const lines = [...pm.children];
   const seen = new Set();
@@ -252,8 +419,8 @@ function headingElementsForMode(mode) {
 }
 
 // Сопоставляем пункты оглавления с элементами: по тексту (с учётом повторов), иначе по порядку.
-function mapHeadings(mode = state.mode) {
-  const found = headingElementsForMode(mode);
+function mapHeadings(tab = active) {
+  const found = headingElements(tab);
   const used = new Set();
   return outline.items.map((item, i) => {
     const byText = found.find((f, j) => !used.has(j) && f.text === item.text);
@@ -264,19 +431,21 @@ function mapHeadings(mode = state.mode) {
 }
 
 function goToHeading(i) {
-  const target = mapHeadings()[i];
+  const tab = active;
+  if (!tab) return;
+  const target = mapHeadings(tab)[i];
   if (!target) return;
 
   outline.lockUntil = Date.now() + 800;
   setActiveHeading(i);
 
-  if (state.mode === 'markdown' && target.line) {
-    editor.setSelection([target.line, 1], [target.line, 1]);
-    editor.focus();
+  if (tab.mode === 'markdown' && target.line) {
+    tab.editor.setSelection([target.line, 1], [target.line, 1]);
+    tab.editor.focus();
   }
   target.el.scrollIntoView({ block: 'start', behavior: 'smooth' });
 
-  if (state.mode === 'view') {
+  if (tab.mode === 'view') {
     target.el.classList.remove('heading-flash');
     void target.el.offsetWidth;
     target.el.classList.add('heading-flash');
@@ -296,16 +465,17 @@ function setActiveHeading(i) {
 
 // Подсвечиваем заголовок раздела, который сейчас вверху видимой области.
 function updateActiveHeading() {
-  if (!state.hasDoc || !outline.items.length || Date.now() < outline.lockUntil) return;
+  const tab = active;
+  if (!tab || !outline.items.length || Date.now() < outline.lockUntil) return;
   const area =
-    state.mode === 'view'
-      ? els.viewerWrap
-      : els.editor.querySelector(
-          state.mode === 'wysiwyg' ? '.toastui-editor-ww-container' : '.toastui-editor-md-container'
+    tab.mode === 'view'
+      ? tab.viewerWrap
+      : tab.editorEl.querySelector(
+          tab.mode === 'wysiwyg' ? '.toastui-editor-ww-container' : '.toastui-editor-md-container'
         );
   if (!area) return;
   const top = area.getBoundingClientRect().top + 60;
-  const mapped = mapHeadings();
+  const mapped = mapHeadings(tab);
   let current = mapped.findIndex(Boolean);
   mapped.forEach((m, i) => {
     if (m && m.el.getBoundingClientRect().top <= top) current = i;
@@ -340,71 +510,89 @@ function toggleOutline() {
   setOutlineVisible(document.body.classList.contains('outline-hidden'));
 }
 
-function togglePreviewStyle() {
-  state.previewStyle = state.previewStyle === 'vertical' ? 'tab' : 'vertical';
-  editor.changePreviewStyle(state.previewStyle);
-  els.btnPreview.textContent = state.previewStyle === 'vertical' ? 'Превью: рядом' : 'Превью: вкладкой';
-}
-
 // ---------- Работа с файлами ----------
 
-function loadDoc(doc, { mode } = {}) {
-  state.path = doc.path;
-  state.name = doc.name;
-  state.eol = doc.eol || '\r\n';
-  state.hasDoc = true;
-  setDocBase(doc.dirUrl);
-
-  els.welcome.classList.add('hidden');
-  editor.setMarkdown(doc.content, false);
-  setClean();
-  renderViewer(); // заодно строит оглавление
-  setMode(mode || 'view');
-  els.viewerWrap.scrollTop = 0;
-  editor.moveCursorToStart(false);
+// Открывает документ во вкладке: уже открытый файл просто активируется,
+// пустая вкладка «Без названия» заменяется.
+function showDoc(doc) {
+  const existing = findTabByPath(doc.path);
+  if (existing) {
+    activateTab(existing);
+    return existing;
+  }
+  const replace = isPristine(active) ? active : null;
+  const tab = createTab(doc, 'view');
+  if (replace) closeTab(replace);
+  return tab;
 }
 
-async function ensureCanDiscard() {
-  if (!state.dirty) return true;
-  const choice = await window.api.confirmDiscard();
+async function ensureCanDiscard(tab) {
+  if (!tab.dirty) return true;
+  const choice = await window.api.confirmDiscard(tab.name);
   if (choice === 'cancel') return false;
-  if (choice === 'save') return save();
+  if (choice === 'save') return save(tab);
   return true;
 }
 
-async function newDoc() {
-  if (!(await ensureCanDiscard())) return;
-  loadDoc({ path: null, name: 'Без названия.md', dirUrl: null, content: '', eol: '\r\n' }, { mode: 'wysiwyg' });
+function newDoc() {
+  untitledSeq++;
+  const name = untitledSeq === 1 ? 'Без названия.md' : `Без названия ${untitledSeq}.md`;
+  createTab({ path: null, name, dirUrl: null, content: '', eol: '\r\n' }, 'wysiwyg');
 }
 
 async function openDialog() {
-  if (!(await ensureCanDiscard())) return;
-  const doc = await window.api.openDialog();
-  if (doc) loadDoc(doc);
+  const docs = await window.api.openDialog();
+  (docs || []).forEach(showDoc);
 }
 
 async function openPath(p) {
-  if (!(await ensureCanDiscard())) return;
+  const existing = findTabByPath(p);
+  if (existing) return activateTab(existing);
   const doc = await window.api.readFile(p);
-  if (doc) loadDoc(doc);
+  if (doc) showDoc(doc);
 }
 
-async function save(saveAs = false) {
-  if (!state.hasDoc) return false;
-  const content = getMarkdown();
+async function save(tab = active, saveAs = false) {
+  if (!tab) return false;
   const res = await window.api.saveFile({
-    filePath: state.path,
-    content,
-    eol: state.eol,
+    filePath: tab.path,
+    content: tab.editor.getMarkdown(),
+    eol: tab.eol,
     saveAs,
-    suggestedName: state.name,
+    suggestedName: tab.name,
   });
   if (!res) return false;
-  state.path = res.path;
-  state.name = res.name;
-  setDocBase(res.dirUrl);
-  setClean();
+
+  // Если файл сохранили поверх другого открытого — закрываем ту вкладку, чтобы не было дублей.
+  const twin = findTabByPath(res.path);
+  if (twin && twin !== tab) {
+    twin.dirty = false;
+    await closeTab(twin);
+  }
+
+  tab.path = res.path;
+  tab.name = res.name;
+  tab.dirUrl = res.dirUrl;
+  if (tab === active) setDocBase(res.dirUrl);
+  setClean(tab);
   return true;
+}
+
+async function saveAll() {
+  for (const tab of tabs.filter((t) => t.dirty)) {
+    activateTab(tab);
+    if (!(await save(tab))) return false;
+  }
+  return true;
+}
+
+// Закрытие окна: по очереди спрашиваем про каждый изменённый документ.
+async function requestClose() {
+  for (const tab of tabs.filter((t) => t.dirty)) {
+    activateTab(tab);
+    if (!(await ensureCanDiscard(tab))) return;
+  }
+  window.api.closeConfirmed();
 }
 
 // ---------- Ссылки в режиме просмотра ----------
@@ -416,38 +604,35 @@ function fileUrlToPath(url) {
   return p.replace(/\//g, '\\');
 }
 
-els.viewer.addEventListener(
-  'click',
-  (e) => {
-    const a = e.target.closest('a[href]');
-    if (!a) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const href = a.getAttribute('href');
+function onViewerLinkClick(tab, e) {
+  const a = e.target.closest('a[href]');
+  if (!a) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const href = a.getAttribute('href');
 
-    if (href.startsWith('#')) {
-      const target = document.getElementById(decodeURIComponent(href.slice(1)).toLowerCase());
-      if (target) target.scrollIntoView({ behavior: 'smooth' });
-      return;
-    }
+  if (href.startsWith('#')) {
+    const id = decodeURIComponent(href.slice(1)).toLowerCase();
+    const target = tab.viewerEl.querySelector(`#${CSS.escape(id)}`);
+    if (target) target.scrollIntoView({ behavior: 'smooth' });
+    return;
+  }
 
-    let url;
-    try {
-      url = new URL(href, state.dirUrl || undefined);
-    } catch {
-      return;
-    }
+  let url;
+  try {
+    url = new URL(href, tab.dirUrl || undefined);
+  } catch {
+    return;
+  }
 
-    if (/^(https?|mailto):$/.test(url.protocol)) {
-      window.api.openExternal(url.href);
-    } else if (url.protocol === 'file:') {
-      const p = fileUrlToPath(url);
-      if (/\.(md|markdown|mdown|mkd|mkdn)$/i.test(p)) openPath(p);
-      else window.api.openPath(p);
-    }
-  },
-  true
-);
+  if (/^(https?|mailto):$/.test(url.protocol)) {
+    window.api.openExternal(url.href);
+  } else if (url.protocol === 'file:') {
+    const p = fileUrlToPath(url);
+    if (MD_RE.test(p)) openPath(p);
+    else window.api.openPath(p);
+  }
+}
 
 // ---------- Drag & drop ----------
 
@@ -462,30 +647,50 @@ window.addEventListener('dragleave', () => {
   if (!dragDepth) els.drop.classList.add('hidden');
 });
 window.addEventListener('dragover', (e) => e.preventDefault());
-window.addEventListener('drop', (e) => {
-  dragDepth = 0;
-  els.drop.classList.add('hidden');
-  const file = e.dataTransfer.files[0];
-  if (!file) return;
-  const p = window.api.getPathForFile(file);
-  if (p && /\.(md|markdown|mdown|mkd|mkdn|txt)$/i.test(p)) {
+window.addEventListener(
+  'drop',
+  async (e) => {
+    dragDepth = 0;
+    els.drop.classList.add('hidden');
+    const paths = [...e.dataTransfer.files]
+      .map((f) => window.api.getPathForFile(f))
+      .filter((p) => p && OPENABLE_RE.test(p));
+    if (!paths.length) return;
     e.preventDefault();
     e.stopPropagation();
-    openPath(p);
-  }
-}, true);
+    for (const p of paths) await openPath(p);
+  },
+  true
+);
 
 // ---------- Кнопки и меню ----------
 
 $('#btn-new').addEventListener('click', newDoc);
 $('#btn-open').addEventListener('click', openDialog);
 $('#btn-save').addEventListener('click', () => save());
+$('#tab-new').addEventListener('click', newDoc);
 $('#welcome-open').addEventListener('click', openDialog);
 $('#welcome-new').addEventListener('click', newDoc);
 els.btnPreview.addEventListener('click', togglePreviewStyle);
 outlineEls.toggle.addEventListener('click', toggleOutline);
 $('#outline-close').addEventListener('click', () => setOutlineVisible(false));
 els.modeButtons.forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+// Двойной клик по пустому месту панели вкладок — новый документ.
+els.tabs.addEventListener('dblclick', (e) => {
+  if (e.target === els.tabs) newDoc();
+});
+// Колесо мыши прокручивает панель вкладок по горизонтали.
+els.tabs.addEventListener(
+  'wheel',
+  (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      els.tabs.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  },
+  { passive: false }
+);
 
 window.api.onMenu(async (action) => {
   switch (action) {
@@ -496,12 +701,19 @@ window.api.onMenu(async (action) => {
     case 'save':
       return save();
     case 'save-as':
-      return save(true);
-    case 'save-and-close':
-      if (await save()) window.api.closeConfirmed();
-      return;
+      return save(active, true);
+    case 'save-all':
+      return saveAll();
+    case 'close-tab':
+      return active && closeTab(active);
+    case 'next-tab':
+      return cycleTab(1);
+    case 'prev-tab':
+      return cycleTab(-1);
+    case 'request-close':
+      return requestClose();
     case 'reveal':
-      return window.api.reveal(state.path);
+      return active && window.api.reveal(active.path);
     case 'mode-view':
       return setMode('view');
     case 'mode-wysiwyg':
@@ -509,14 +721,14 @@ window.api.onMenu(async (action) => {
     case 'mode-markdown':
       return setMode('markdown');
     case 'toggle-preview':
-      if (state.mode === 'markdown') togglePreviewStyle();
+      if (active && active.mode === 'markdown') togglePreviewStyle();
       return;
     case 'toggle-outline':
       return toggleOutline();
   }
 });
 
-window.api.onOpenDoc((doc) => loadDoc(doc));
+window.api.onOpenDoc((doc) => showDoc(doc));
 window.api.onRequestOpenPath((p) => openPath(p));
 
 let outlineVisible = true;
@@ -526,7 +738,4 @@ try {
   /* по умолчанию панель видна */
 }
 setOutlineVisible(outlineVisible);
-
-updateTitle();
-els.btnPreview.classList.add('hidden');
-els.modeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
+updateChrome();

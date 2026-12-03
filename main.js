@@ -13,12 +13,12 @@ const MD_FILTERS = [
 let mainWindow = null;
 let isDirty = false;
 let forceClose = false;
-let pendingFile = findFileArg(process.argv);
+let pendingFiles = findFileArgs(process.argv);
 
-function findFileArg(argv) {
-  // Первый аргумент — exe (и в dev-режиме ещё путь к приложению), ищем существующий md-файл.
+function findFileArgs(argv) {
+  // Первый аргумент — exe (и в dev-режиме ещё путь к приложению), собираем все md-файлы.
   const args = argv.slice(app.isPackaged ? 1 : 2);
-  return args.find((a) => a && !a.startsWith('-') && /\.(md|markdown|mdown|mkd|mkdn|txt)$/i.test(a)) || null;
+  return args.filter((a) => a && !a.startsWith('-') && /\.(md|markdown|mdown|mkd|mkdn|txt)$/i.test(a));
 }
 
 function createWindow() {
@@ -52,23 +52,17 @@ function createWindow() {
     }
   });
 
-  mainWindow.webContents.on('did-finish-load', () => {
-    if (pendingFile) {
-      openPath(pendingFile);
-      pendingFile = null;
-    }
+  mainWindow.webContents.on('did-finish-load', async () => {
+    const files = pendingFiles;
+    pendingFiles = [];
+    for (const f of files) await openPath(f);
   });
 
-  mainWindow.on('close', async (e) => {
+  // Есть несохранённые вкладки — окно спрашивает про каждую само (renderer), потом вызывает close-confirmed.
+  mainWindow.on('close', (e) => {
     if (forceClose || !isDirty) return;
     e.preventDefault();
-    const choice = await askSaveChanges();
-    if (choice === 'save') {
-      mainWindow.webContents.send('menu', 'save-and-close');
-    } else if (choice === 'discard') {
-      forceClose = true;
-      mainWindow.close();
-    }
+    mainWindow.webContents.send('menu', 'request-close');
   });
 
   mainWindow.on('closed', () => {
@@ -76,14 +70,14 @@ function createWindow() {
   });
 }
 
-async function askSaveChanges() {
+async function askSaveChanges(name) {
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: 'warning',
     buttons: ['Сохранить', 'Не сохранять', 'Отмена'],
     defaultId: 0,
     cancelId: 2,
     title: 'Несохранённые изменения',
-    message: 'Сохранить изменения в документе?',
+    message: name ? `Сохранить изменения в «${name}»?` : 'Сохранить изменения в документе?',
     detail: 'Если не сохранить, изменения будут потеряны.',
   });
   return ['save', 'discard', 'cancel'][response];
@@ -126,6 +120,11 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Сохранить', accelerator: 'CmdOrCtrl+S', click: () => send('save') },
         { label: 'Сохранить как…', accelerator: 'CmdOrCtrl+Shift+S', click: () => send('save-as') },
+        { label: 'Сохранить все', accelerator: 'CmdOrCtrl+Alt+S', click: () => send('save-all') },
+        { type: 'separator' },
+        { label: 'Закрыть вкладку', accelerator: 'CmdOrCtrl+W', click: () => send('close-tab') },
+        { label: 'Следующая вкладка', accelerator: 'Ctrl+Tab', click: () => send('next-tab') },
+        { label: 'Предыдущая вкладка', accelerator: 'Ctrl+Shift+Tab', click: () => send('prev-tab') },
         { type: 'separator' },
         { label: 'Показать в проводнике', click: () => send('reveal') },
         { type: 'separator' },
@@ -185,19 +184,22 @@ function buildMenu() {
 
 ipcMain.handle('dialog:open', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Открыть Markdown-файл',
-    properties: ['openFile'],
+    title: 'Открыть Markdown-файлы',
+    properties: ['openFile', 'multiSelections'],
     filters: MD_FILTERS,
   });
-  if (canceled || !filePaths.length) return null;
-  try {
-    const doc = await readDoc(filePaths[0]);
-    app.addRecentDocument(doc.path);
-    return doc;
-  } catch (err) {
-    dialog.showErrorBox('Не удалось открыть файл', err.message);
-    return null;
+  if (canceled || !filePaths.length) return [];
+  const docs = [];
+  for (const p of filePaths) {
+    try {
+      const doc = await readDoc(p);
+      app.addRecentDocument(doc.path);
+      docs.push(doc);
+    } catch (err) {
+      dialog.showErrorBox('Не удалось открыть файл', `${p}\n\n${err.message}`);
+    }
   }
+  return docs;
 });
 
 ipcMain.handle('file:read', async (_e, filePath) => {
@@ -237,7 +239,7 @@ ipcMain.handle('file:save', async (_e, { filePath, content, eol, saveAs, suggest
   }
 });
 
-ipcMain.handle('confirm-discard', () => askSaveChanges());
+ipcMain.handle('confirm-discard', (_e, name) => askSaveChanges(name));
 
 ipcMain.on('set-dirty', (_e, dirty) => {
   isDirty = !!dirty;
@@ -270,12 +272,14 @@ ipcMain.on('reveal', (_e, p) => {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', (_e, argv) => {
+  // Повторный запуск (например, двойной клик по другому .md) — открываем файлы вкладками в этом окне.
+  app.on('second-instance', (_e, argv, workingDirectory) => {
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
-    const file = findFileArg(argv);
-    if (file) mainWindow.webContents.send('request-open-path', file);
+    for (const file of findFileArgs(argv)) {
+      mainWindow.webContents.send('request-open-path', path.resolve(workingDirectory || '', file));
+    }
   });
 
   app.whenReady().then(() => {

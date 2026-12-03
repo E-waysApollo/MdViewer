@@ -111,6 +111,140 @@ button:hover {
   min-width: 0;
 }
 
+.doc {
+  position: absolute;
+  inset: 0;
+}
+
+.editor-host {
+  height: 100%;
+}
+
+body.no-doc .outline {
+  visibility: hidden;
+}
+
+/* ---------- Вкладки ---------- */
+
+.tabbar {
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-alt);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+  min-width: 0;
+}
+
+.tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.tabs::-webkit-scrollbar {
+  height: 3px;
+}
+
+.tabs::-webkit-scrollbar-thumb {
+  background: var(--border);
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 220px;
+  padding: 6px 6px 6px 14px;
+  border-right: 1px solid var(--border);
+  color: var(--muted);
+  cursor: default;
+  user-select: none;
+  position: relative;
+}
+
+.tab:hover {
+  background: var(--btn-hover);
+}
+
+.tab.active {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+/* Белая полоса снизу сливает активную вкладку с документом */
+.tab.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--bg);
+}
+
+.tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  flex: none;
+  border-radius: 4px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--muted);
+  visibility: hidden;
+}
+
+.tab-close::before {
+  content: '×';
+  font-size: 16px;
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close,
+.tab.dirty .tab-close {
+  visibility: visible;
+}
+
+/* Несохранённый документ: точка вместо крестика, крестик при наведении */
+.tab.dirty .tab-close::before {
+  content: '●';
+  font-size: 11px;
+}
+
+.tab.dirty .tab-close:hover::before {
+  content: '×';
+  font-size: 16px;
+}
+
+.tab-new {
+  flex: none;
+  width: 34px;
+  padding: 0;
+  font-size: 18px;
+  border-radius: 0;
+  color: var(--muted);
+}
+
 /* ---------- Навигация по заголовкам ---------- */
 
 .outline {
@@ -216,31 +350,31 @@ body.outline-hidden .outline {
   inset: 0;
 }
 
-#viewer-wrap {
+.viewer-wrap {
   overflow: auto;
 }
 
-#viewer {
+.viewer {
   max-width: 900px;
   margin: 0 auto;
   padding: 32px 40px 64px;
 }
 
-#viewer .toastui-editor-contents {
+.viewer .toastui-editor-contents {
   font-size: 15px;
   line-height: 1.65;
 }
 
-#viewer.toastui-editor-dark .toastui-editor-contents,
-:root[data-theme='dark'] #viewer .toastui-editor-contents {
+.viewer.toastui-editor-dark .toastui-editor-contents,
+:root[data-theme='dark'] .viewer .toastui-editor-contents {
   color: var(--fg);
 }
 
-#editor-wrap {
+.editor-wrap {
   padding: 0;
 }
 
-#editor .toastui-editor-defaultUI {
+.editor-host .toastui-editor-defaultUI {
   border: none;
   border-radius: 0;
 }

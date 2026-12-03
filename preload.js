@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   openDialog: () => ipcRenderer.invoke('dialog:open'),
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   saveFile: (payload) => ipcRenderer.invoke('file:save', payload),
-  confirmDiscard: () => ipcRenderer.invoke('confirm-discard'),
+  confirmDiscard: (name) => ipcRenderer.invoke('confirm-discard', name),
   setDirty: (dirty) => ipcRenderer.send('set-dirty', dirty),
   setTitle: (title) => ipcRenderer.send('set-title', title),
   closeConfirmed: () => ipcRenderer.send('close-confirmed'),
