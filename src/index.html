@@ -15,6 +15,7 @@
   <body>
     <header class="toolbar">
       <div class="group">
+        <button id="btn-outline" class="icon-btn" title="Навигация по заголовкам (Ctrl+Shift+O)" aria-label="Навигация по заголовкам">☰</button>
         <button id="btn-new" title="Новый (Ctrl+N)">Новый</button>
         <button id="btn-open" title="Открыть (Ctrl+O)">Открыть</button>
         <button id="btn-save" title="Сохранить (Ctrl+S)">Сохранить</button>
@@ -32,12 +33,23 @@
     </header>
 
     <main id="workspace">
-      <section id="viewer-wrap" class="pane">
-        <article id="viewer"></article>
-      </section>
-      <section id="editor-wrap" class="pane hidden">
-        <div id="editor"></div>
-      </section>
+      <aside id="outline" class="outline" aria-label="Навигация по заголовкам">
+        <div class="outline-header">
+          <span>Содержание</span>
+          <button id="outline-close" title="Скрыть панель (Ctrl+Shift+O)" aria-label="Скрыть панель">✕</button>
+        </div>
+        <nav id="outline-list" class="outline-list"></nav>
+        <div id="outline-empty" class="outline-empty hidden">В документе нет заголовков</div>
+      </aside>
+
+      <div id="panes">
+        <section id="viewer-wrap" class="pane">
+          <article id="viewer"></article>
+        </section>
+        <section id="editor-wrap" class="pane hidden">
+          <div id="editor"></div>
+        </section>
+      </div>
 
       <div id="welcome" class="welcome">
         <h1>MD Viewer</h1>

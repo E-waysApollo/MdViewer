@@ -102,6 +102,113 @@ button:hover {
   position: relative;
   flex: 1;
   min-height: 0;
+  display: flex;
+}
+
+#panes {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- Навигация по заголовкам ---------- */
+
+.outline {
+  width: 260px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-alt);
+  border-right: 1px solid var(--border);
+  min-height: 0;
+}
+
+body.outline-hidden .outline {
+  display: none;
+}
+
+.outline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  flex: none;
+}
+
+.outline-header button {
+  padding: 2px 8px;
+  color: var(--muted);
+}
+
+.outline-list {
+  flex: 1;
+  overflow: auto;
+  padding: 0 6px 12px;
+}
+
+.outline-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 4px 8px;
+  border-radius: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg);
+  line-height: 1.35;
+}
+
+.outline-item.level-1 {
+  font-weight: 600;
+}
+
+.outline-item.level-3,
+.outline-item.level-4,
+.outline-item.level-5,
+.outline-item.level-6 {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.outline-item.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.outline-empty {
+  padding: 8px 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.icon-btn {
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 9px;
+}
+
+.icon-btn.active {
+  background: var(--btn-hover);
+}
+
+/* Подсветка заголовка после перехода */
+.heading-flash {
+  animation: heading-flash 1.2s ease-out;
+}
+
+@keyframes heading-flash {
+  from {
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+  to {
+    background: transparent;
+  }
 }
 
 .pane {

@@ -47,7 +47,10 @@ const editor = new toastui.Editor({
   usageStatistics: false,
   autofocus: false,
   events: {
-    change: () => updateDirty(),
+    change: () => {
+      updateDirty();
+      scheduleOutlineRefresh();
+    },
   },
 });
 
@@ -131,11 +134,15 @@ function setMode(mode) {
   els.btnPreview.classList.toggle('hidden', mode !== 'markdown');
   updateDirty();
   updateStatusInfo();
+  setActiveHeading(-1);
+  outline.lockUntil = 0;
+  setTimeout(updateActiveHeading, 0);
 }
 
 function renderViewer() {
   viewer.setMarkdown(getMarkdown());
   addHeadingIds(els.viewer);
+  buildOutline();
 }
 
 function slugify(text) {
@@ -157,6 +164,182 @@ function addHeadingIds(root) {
   });
 }
 
+// ---------- Навигация по заголовкам ----------
+
+const HEADINGS = 'h1, h2, h3, h4, h5, h6';
+const outline = {
+  items: [], // { level, text, button }
+  active: -1,
+  lockUntil: 0, // пока идёт плавная прокрутка после клика, не трогаем подсветку
+  timer: null,
+};
+
+const outlineEls = {
+  list: $('#outline-list'),
+  empty: $('#outline-empty'),
+  toggle: $('#btn-outline'),
+};
+
+function headingText(el) {
+  return el.textContent.replace(/\s+/g, ' ').trim();
+}
+
+// Список заголовков строим по отрисованному документу (просмотрщику) —
+// так он совпадает с тем, как Markdown разбирает сам редактор.
+function buildOutline() {
+  const headings = [...els.viewer.querySelectorAll(HEADINGS)];
+  const minLevel = Math.min(6, ...headings.map((h) => Number(h.tagName[1])));
+  const frag = document.createDocumentFragment();
+
+  outline.items = headings.map((h, i) => {
+    const level = Number(h.tagName[1]);
+    const text = headingText(h) || '(без названия)';
+    const btn = document.createElement('button');
+    btn.className = `outline-item level-${level}`;
+    btn.style.paddingLeft = `${8 + (level - minLevel) * 14}px`;
+    btn.textContent = text;
+    btn.title = text;
+    btn.addEventListener('click', () => goToHeading(i));
+    frag.append(btn);
+    return { level, text, button: btn };
+  });
+
+  outlineEls.list.replaceChildren(frag);
+  outlineEls.empty.classList.toggle('hidden', !state.hasDoc || outline.items.length > 0);
+  // Сохраняем подсветку при перестроении (например, во время правки текста).
+  const prev = outline.active;
+  outline.active = -1;
+  if (prev >= 0 && prev < outline.items.length) setActiveHeading(prev);
+  updateActiveHeading();
+}
+
+function scheduleOutlineRefresh() {
+  clearTimeout(outline.timer);
+  outline.timer = setTimeout(() => {
+    if (!state.hasDoc) return;
+    // В режиме редактирования просмотрщик скрыт, но обновляем его ради оглавления.
+    viewer.setMarkdown(getMarkdown());
+    addHeadingIds(els.viewer);
+    buildOutline();
+  }, 300);
+}
+
+// Элементы заголовков в активном режиме, в порядке документа.
+function headingElementsForMode(mode) {
+  if (mode === 'view') {
+    return [...els.viewer.querySelectorAll(HEADINGS)].map((el) => ({ el, text: headingText(el) }));
+  }
+  if (mode === 'wysiwyg') {
+    const pm = els.editor.querySelector('.toastui-editor-ww-container .ProseMirror');
+    return pm ? [...pm.querySelectorAll(HEADINGS)].map((el) => ({ el, text: headingText(el) })) : [];
+  }
+  // Markdown: каждая строка — отдельный div внутри .ProseMirror.
+  const pm = els.editor.querySelector('.toastui-editor-md-container .ProseMirror');
+  if (!pm) return [];
+  const lines = [...pm.children];
+  const seen = new Set();
+  const result = [];
+  pm.querySelectorAll('.toastui-editor-md-heading').forEach((span) => {
+    const line = span.closest('.ProseMirror > div');
+    if (!line || seen.has(line)) return;
+    seen.add(line);
+    const raw = line.textContent;
+    if (/^\s*(=+|-+)\s*$/.test(raw)) return; // подчёркивание setext-заголовка
+    const text = raw.replace(/^\s*#{1,6}\s*/, '').replace(/\s+#+\s*$/, '').replace(/\s+/g, ' ').trim();
+    result.push({ el: line, text, line: lines.indexOf(line) + 1 });
+  });
+  return result;
+}
+
+// Сопоставляем пункты оглавления с элементами: по тексту (с учётом повторов), иначе по порядку.
+function mapHeadings(mode = state.mode) {
+  const found = headingElementsForMode(mode);
+  const used = new Set();
+  return outline.items.map((item, i) => {
+    const byText = found.find((f, j) => !used.has(j) && f.text === item.text);
+    const match = byText || (!used.has(i) ? found[i] : null);
+    if (match) used.add(found.indexOf(match));
+    return match || null;
+  });
+}
+
+function goToHeading(i) {
+  const target = mapHeadings()[i];
+  if (!target) return;
+
+  outline.lockUntil = Date.now() + 800;
+  setActiveHeading(i);
+
+  if (state.mode === 'markdown' && target.line) {
+    editor.setSelection([target.line, 1], [target.line, 1]);
+    editor.focus();
+  }
+  target.el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+
+  if (state.mode === 'view') {
+    target.el.classList.remove('heading-flash');
+    void target.el.offsetWidth;
+    target.el.classList.add('heading-flash');
+  }
+}
+
+function setActiveHeading(i) {
+  if (i === outline.active) return;
+  outline.items[outline.active]?.button.classList.remove('active');
+  outline.active = i;
+  const btn = outline.items[i]?.button;
+  if (btn) {
+    btn.classList.add('active');
+    btn.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+// Подсвечиваем заголовок раздела, который сейчас вверху видимой области.
+function updateActiveHeading() {
+  if (!state.hasDoc || !outline.items.length || Date.now() < outline.lockUntil) return;
+  const area =
+    state.mode === 'view'
+      ? els.viewerWrap
+      : els.editor.querySelector(
+          state.mode === 'wysiwyg' ? '.toastui-editor-ww-container' : '.toastui-editor-md-container'
+        );
+  if (!area) return;
+  const top = area.getBoundingClientRect().top + 60;
+  const mapped = mapHeadings();
+  let current = mapped.findIndex(Boolean);
+  mapped.forEach((m, i) => {
+    if (m && m.el.getBoundingClientRect().top <= top) current = i;
+  });
+  setActiveHeading(current);
+}
+
+let scrollRaf = 0;
+document.addEventListener(
+  'scroll',
+  () => {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      updateActiveHeading();
+    });
+  },
+  true
+);
+
+function setOutlineVisible(visible) {
+  document.body.classList.toggle('outline-hidden', !visible);
+  outlineEls.toggle.classList.toggle('active', visible);
+  try {
+    localStorage.setItem('outlineVisible', visible ? '1' : '0');
+  } catch {
+    /* хранилище недоступно — не страшно */
+  }
+}
+
+function toggleOutline() {
+  setOutlineVisible(document.body.classList.contains('outline-hidden'));
+}
+
 function togglePreviewStyle() {
   state.previewStyle = state.previewStyle === 'vertical' ? 'tab' : 'vertical';
   editor.changePreviewStyle(state.previewStyle);
@@ -175,6 +358,7 @@ function loadDoc(doc, { mode } = {}) {
   els.welcome.classList.add('hidden');
   editor.setMarkdown(doc.content, false);
   setClean();
+  renderViewer(); // заодно строит оглавление
   setMode(mode || 'view');
   els.viewerWrap.scrollTop = 0;
   editor.moveCursorToStart(false);
@@ -299,6 +483,8 @@ $('#btn-save').addEventListener('click', () => save());
 $('#welcome-open').addEventListener('click', openDialog);
 $('#welcome-new').addEventListener('click', newDoc);
 els.btnPreview.addEventListener('click', togglePreviewStyle);
+outlineEls.toggle.addEventListener('click', toggleOutline);
+$('#outline-close').addEventListener('click', () => setOutlineVisible(false));
 els.modeButtons.forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 
 window.api.onMenu(async (action) => {
@@ -325,11 +511,21 @@ window.api.onMenu(async (action) => {
     case 'toggle-preview':
       if (state.mode === 'markdown') togglePreviewStyle();
       return;
+    case 'toggle-outline':
+      return toggleOutline();
   }
 });
 
 window.api.onOpenDoc((doc) => loadDoc(doc));
 window.api.onRequestOpenPath((p) => openPath(p));
+
+let outlineVisible = true;
+try {
+  outlineVisible = localStorage.getItem('outlineVisible') !== '0';
+} catch {
+  /* по умолчанию панель видна */
+}
+setOutlineVisible(outlineVisible);
 
 updateTitle();
 els.btnPreview.classList.add('hidden');

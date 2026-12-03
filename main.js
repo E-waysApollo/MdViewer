@@ -152,6 +152,7 @@ function buildMenu() {
         { label: 'Редактор Markdown', accelerator: 'CmdOrCtrl+3', click: () => send('mode-markdown') },
         { type: 'separator' },
         { label: 'Превью рядом / вкладкой', accelerator: 'CmdOrCtrl+P', click: () => send('toggle-preview') },
+        { label: 'Навигация по заголовкам', accelerator: 'CmdOrCtrl+Shift+O', click: () => send('toggle-outline') },
         { type: 'separator' },
         { label: 'Увеличить', role: 'zoomIn', accelerator: 'CmdOrCtrl+=' },
         { label: 'Уменьшить', role: 'zoomOut' },
