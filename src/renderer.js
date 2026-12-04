@@ -8,7 +8,6 @@ const els = {
   panes: $('#panes'),
   tabbar: $('#tabbar'),
   tabs: $('#tabs'),
-  welcome: $('#welcome'),
   drop: $('#drop-overlay'),
   base: $('#doc-base'),
   statusPath: $('#status-path'),
@@ -41,8 +40,30 @@ let untitledSeq = 0;
 
 // ---------- Вкладки ----------
 
+const isDoc = (t) => !!t && t.kind === 'doc';
+const isStart = (t) => !!t && t.kind === 'start';
+
+function createTabLabel(tab) {
+  tab.tabEl = document.createElement('div');
+  tab.tabEl.className = 'tab';
+  tab.tabEl.setAttribute('role', 'tab');
+  tab.tabEl.innerHTML = '<span class="tab-name"></span><button class="tab-close" aria-label="Закрыть вкладку"></button>';
+  tab.tabEl.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && !e.target.closest('.tab-close')) activateTab(tab);
+  });
+  tab.tabEl.addEventListener('auxclick', (e) => {
+    if (e.button === 1) closeTab(tab); // средняя кнопка мыши
+  });
+  tab.tabEl.querySelector('.tab-close').addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeTab(tab);
+  });
+  els.tabs.append(tab.tabEl);
+}
+
 function createTab(doc, mode = 'view') {
   const tab = {
+    kind: 'doc',
     id: ++tabSeq,
     path: doc.path,
     name: doc.name,
@@ -67,22 +88,7 @@ function createTab(doc, mode = 'view') {
   tab.editorEl = tab.root.querySelector('.editor-host');
   els.panes.append(tab.root);
 
-  // Ярлык вкладки
-  tab.tabEl = document.createElement('div');
-  tab.tabEl.className = 'tab';
-  tab.tabEl.setAttribute('role', 'tab');
-  tab.tabEl.innerHTML = '<span class="tab-name"></span><button class="tab-close" aria-label="Закрыть вкладку"></button>';
-  tab.tabEl.addEventListener('mousedown', (e) => {
-    if (e.button === 0 && !e.target.closest('.tab-close')) activateTab(tab);
-  });
-  tab.tabEl.addEventListener('auxclick', (e) => {
-    if (e.button === 1) closeTab(tab); // средняя кнопка мыши
-  });
-  tab.tabEl.querySelector('.tab-close').addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeTab(tab);
-  });
-  els.tabs.append(tab.tabEl);
+  createTabLabel(tab);
 
   tab.editor = new toastui.Editor({
     el: tab.editorEl,
@@ -117,11 +123,164 @@ function createTab(doc, mode = 'view') {
   tab.baseline = tab.editor.getMarkdown();
   renderViewer(tab);
 
-  tabs.push(tab);
+  // Новая вкладка встаёт рядом с активной (а не в конец), как в браузере.
+  const at = active ? tabs.indexOf(active) + 1 : tabs.length;
+  tabs.splice(at, 0, tab);
+  if (tabs[at + 1]) els.tabs.insertBefore(tab.tabEl, tabs[at + 1].tabEl);
   updateTabLabel(tab);
   activateTab(tab);
   setMode(mode);
   return tab;
+}
+
+// ---------- Стартовая страница ----------
+
+function startPageMarkup() {
+  return `
+    <div class="start">
+      <div class="start-inner">
+        <header class="start-head">
+          <div class="start-logo" aria-hidden="true">MD</div>
+          <div>
+            <h1>MD Viewer</h1>
+            <p>Просмотр и редактирование Markdown</p>
+          </div>
+        </header>
+
+        <div class="start-actions">
+          <button class="start-btn primary" data-act="open">
+            <span class="start-btn-title">Открыть…</span>
+            <span class="start-btn-hint">Ctrl+O</span>
+          </button>
+          <button class="start-btn" data-act="new">
+            <span class="start-btn-title">Создать новый</span>
+            <span class="start-btn-hint">Ctrl+N</span>
+          </button>
+        </div>
+
+        <section class="recent">
+          <div class="recent-head">
+            <h2>Недавние документы</h2>
+            <input class="recent-filter" type="search" placeholder="Поиск…" aria-label="Поиск по недавним документам" />
+            <button class="recent-clear" data-act="clear">Очистить список</button>
+          </div>
+          <div class="recent-list" role="list"></div>
+          <p class="recent-empty hidden"></p>
+        </section>
+
+        <p class="start-tip">Файлы можно перетащить в окно.</p>
+      </div>
+    </div>`;
+}
+
+function showStartPage() {
+  let tab = tabs.find(isStart);
+  if (!tab) {
+    tab = { kind: 'start', id: ++tabSeq, name: 'Начало', path: null, dirty: false, recent: [] };
+    tab.root = document.createElement('div');
+    tab.root.className = 'doc';
+    tab.root.innerHTML = startPageMarkup();
+    els.panes.append(tab.root);
+    createTabLabel(tab);
+    tab.tabEl.classList.add('tab-start');
+
+    tab.root.querySelector('[data-act="open"]').addEventListener('click', openDialog);
+    tab.root.querySelector('[data-act="new"]').addEventListener('click', newDoc);
+    tab.root.querySelector('[data-act="clear"]').addEventListener('click', async () => {
+      if (!window.confirm('Очистить список недавних документов? Сами файлы не удаляются.')) return;
+      await window.api.clearRecent();
+      refreshRecent(tab);
+    });
+    const filter = tab.root.querySelector('.recent-filter');
+    filter.addEventListener('input', () => renderRecent(tab));
+    filter.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') tab.root.querySelector('.recent-item:not(.missing) .recent-open')?.click();
+    });
+
+    const at = active ? tabs.indexOf(active) + 1 : tabs.length;
+    tabs.splice(at, 0, tab);
+    if (tabs[at + 1]) els.tabs.insertBefore(tab.tabEl, tabs[at + 1].tabEl);
+    updateTabLabel(tab);
+  }
+  activateTab(tab);
+  refreshRecent(tab);
+  return tab;
+}
+
+async function refreshRecent(tab) {
+  tab.recent = await window.api.getRecent();
+  renderRecent(tab);
+}
+
+function timeAgo(ts) {
+  if (!ts) return '';
+  const diff = Date.now() - ts;
+  const min = Math.round(diff / 60000);
+  if (min < 1) return 'только что';
+  if (min < 60) return `${min} мин назад`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} ч назад`;
+  const d = new Date(ts);
+  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(ts).setHours(0, 0, 0, 0)) / 86400000);
+  if (days === 1) return `вчера, ${d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
+  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
+}
+
+function renderRecent(tab) {
+  const list = tab.root.querySelector('.recent-list');
+  const empty = tab.root.querySelector('.recent-empty');
+  const filterEl = tab.root.querySelector('.recent-filter');
+  const q = filterEl.value.trim().toLowerCase();
+  const items = tab.recent.filter((r) => !q || r.path.toLowerCase().includes(q));
+
+  filterEl.classList.toggle('hidden', tab.recent.length < 6);
+  tab.root.querySelector('.recent-clear').classList.toggle('hidden', !tab.recent.length);
+  empty.classList.toggle('hidden', items.length > 0);
+  empty.textContent = tab.recent.length
+    ? 'Ничего не найдено'
+    : 'Здесь появятся документы, которые вы открывали.';
+
+  list.replaceChildren(
+    ...items.map((r) => {
+      const row = document.createElement('div');
+      row.className = 'recent-item';
+      row.setAttribute('role', 'listitem');
+      row.classList.toggle('missing', !r.exists);
+      const isOpen = !!findTabByPath(r.path);
+
+      const open = document.createElement('button');
+      open.className = 'recent-open';
+      open.title = r.exists ? r.path : `Файл не найден: ${r.path}`;
+      open.disabled = !r.exists;
+      open.innerHTML = `
+        <span class="recent-icon" aria-hidden="true"></span>
+        <span class="recent-text">
+          <span class="recent-name"></span>
+          <span class="recent-dir"></span>
+        </span>
+        <span class="recent-meta"></span>`;
+      open.querySelector('.recent-name').textContent = r.name;
+      open.querySelector('.recent-dir').textContent = r.dir;
+      open.querySelector('.recent-meta').textContent = !r.exists
+        ? 'файл не найден'
+        : isOpen
+          ? 'открыт'
+          : timeAgo(r.openedAt);
+      open.addEventListener('click', () => openPath(r.path));
+
+      const remove = document.createElement('button');
+      remove.className = 'recent-remove';
+      remove.title = 'Убрать из списка';
+      remove.setAttribute('aria-label', `Убрать «${r.name}» из списка`);
+      remove.addEventListener('click', async () => {
+        await window.api.removeRecent(r.path);
+        refreshRecent(tab);
+      });
+
+      row.append(open, remove);
+      return row;
+    })
+  );
 }
 
 function activateTab(tab) {
@@ -135,6 +294,13 @@ function activateTab(tab) {
     t.tabEl.setAttribute('aria-selected', String(t === tab));
   });
   tab.tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+  if (isStart(tab)) {
+    setDocBase(null);
+    updateChrome();
+    if (changed) refreshRecent(tab); // отметки «открыт» могли измениться
+    return;
+  }
 
   if (tab.previewStyle !== settings.previewStyle) {
     tab.previewStyle = settings.previewStyle;
@@ -156,9 +322,11 @@ async function closeTab(tab) {
   }
   const idx = tabs.indexOf(tab);
   if (idx < 0) return true;
-  clearTimeout(tab.outlineTimer);
-  tab.editor.destroy();
-  tab.viewer.destroy();
+  if (isDoc(tab)) {
+    clearTimeout(tab.outlineTimer);
+    tab.editor.destroy();
+    tab.viewer.destroy();
+  }
   tab.root.remove();
   tab.tabEl.remove();
   tabs.splice(idx, 1);
@@ -167,11 +335,15 @@ async function closeTab(tab) {
     active = null;
     const next = tabs[idx] || tabs[idx - 1];
     if (next) activateTab(next);
-    else updateChrome();
   }
   reportDirty();
+  // Закрыли последнюю вкладку — показываем стартовую страницу.
+  if (!tabs.length && !closingWindow) showStartPage();
+  else updateChrome();
   return true;
 }
+
+let closingWindow = false;
 
 function cycleTab(step) {
   if (tabs.length < 2 || !active) return;
@@ -187,7 +359,7 @@ function findTabByPath(p) {
 
 // Пустая несохранённая вкладка «Без названия», которую можно заменить открываемым файлом.
 function isPristine(tab) {
-  return tab && !tab.path && !tab.dirty && tab.editor.getMarkdown() === '';
+  return isDoc(tab) && !tab.path && !tab.dirty && tab.editor.getMarkdown() === '';
 }
 
 function updateTabLabel(tab) {
@@ -200,18 +372,21 @@ function updateTabLabel(tab) {
 
 function updateChrome() {
   const tab = active;
-  els.welcome.classList.toggle('hidden', !!tab);
   els.tabbar.classList.toggle('hidden', !tabs.length);
-  document.body.classList.toggle('no-doc', !tab);
+  document.body.classList.toggle('no-doc', !isDoc(tab));
 
-  const mode = tab ? tab.mode : null;
-  els.modeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  const mode = isDoc(tab) ? tab.mode : null;
+  els.modeButtons.forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === mode);
+    b.disabled = !isDoc(tab);
+  });
+  $('#btn-save').disabled = !isDoc(tab);
   els.btnPreview.classList.toggle('hidden', mode !== 'markdown');
   els.btnPreview.textContent = settings.previewStyle === 'vertical' ? 'Превью: рядом' : 'Превью: вкладкой';
 
   updateTitle();
   updateStatusInfo();
-  if (!tab) {
+  if (!isDoc(tab)) {
     outline.items = [];
     outlineEls.list.replaceChildren();
     outlineEls.empty.classList.add('hidden');
@@ -220,15 +395,15 @@ function updateChrome() {
 
 function updateTitle() {
   const tab = active;
-  const title = tab ? `${tab.dirty ? '● ' : ''}${tab.name} — MD Viewer` : 'MD Viewer';
+  const title = isDoc(tab) ? `${tab.dirty ? '● ' : ''}${tab.name} — MD Viewer` : 'MD Viewer';
   document.title = title;
   window.api.setTitle(title);
-  els.statusPath.textContent = tab ? tab.path || 'Новый документ (не сохранён)' : '';
+  els.statusPath.textContent = isDoc(tab) ? tab.path || 'Новый документ (не сохранён)' : '';
 }
 
 function updateStatusInfo() {
   const tab = active;
-  if (!tab) {
+  if (!isDoc(tab)) {
     els.statusInfo.textContent = '';
     return;
   }
@@ -272,7 +447,7 @@ function reportDirty() {
 
 function setMode(mode) {
   const tab = active;
-  if (!tab) return;
+  if (!isDoc(tab)) return;
   const wasDirty = tab.dirty;
 
   if (mode === 'view') {
@@ -325,7 +500,7 @@ function addHeadingIds(root) {
 
 function togglePreviewStyle() {
   settings.previewStyle = settings.previewStyle === 'vertical' ? 'tab' : 'vertical';
-  if (active) {
+  if (isDoc(active)) {
     active.previewStyle = settings.previewStyle;
     active.editor.changePreviewStyle(settings.previewStyle);
   }
@@ -355,7 +530,7 @@ function headingText(el) {
 // так он совпадает с тем, как Markdown разбирает сам редактор.
 function buildOutline() {
   const tab = active;
-  if (!tab) return;
+  if (!isDoc(tab)) return;
   const headings = [...tab.viewerEl.querySelectorAll(HEADINGS)];
   const minLevel = Math.min(6, ...headings.map((h) => Number(h.tagName[1])));
   const frag = document.createDocumentFragment();
@@ -432,7 +607,7 @@ function mapHeadings(tab = active) {
 
 function goToHeading(i) {
   const tab = active;
-  if (!tab) return;
+  if (!isDoc(tab)) return;
   const target = mapHeadings(tab)[i];
   if (!target) return;
 
@@ -466,7 +641,7 @@ function setActiveHeading(i) {
 // Подсвечиваем заголовок раздела, который сейчас вверху видимой области.
 function updateActiveHeading() {
   const tab = active;
-  if (!tab || !outline.items.length || Date.now() < outline.lockUntil) return;
+  if (!isDoc(tab) || !outline.items.length || Date.now() < outline.lockUntil) return;
   const area =
     tab.mode === 'view'
       ? tab.viewerWrap
@@ -520,7 +695,8 @@ function showDoc(doc) {
     activateTab(existing);
     return existing;
   }
-  const replace = isPristine(active) ? active : null;
+  // Стартовая страница и пустая вкладка «Без названия» уступают место открываемому файлу.
+  const replace = isStart(active) || isPristine(active) ? active : null;
   const tab = createTab(doc, 'view');
   if (replace) closeTab(replace);
   return tab;
@@ -537,7 +713,9 @@ async function ensureCanDiscard(tab) {
 function newDoc() {
   untitledSeq++;
   const name = untitledSeq === 1 ? 'Без названия.md' : `Без названия ${untitledSeq}.md`;
+  const replace = isStart(active) ? active : null;
   createTab({ path: null, name, dirUrl: null, content: '', eol: '\r\n' }, 'wysiwyg');
+  if (replace) closeTab(replace);
 }
 
 async function openDialog() {
@@ -553,7 +731,7 @@ async function openPath(p) {
 }
 
 async function save(tab = active, saveAs = false) {
-  if (!tab) return false;
+  if (!isDoc(tab)) return false;
   const res = await window.api.saveFile({
     filePath: tab.path,
     content: tab.editor.getMarkdown(),
@@ -592,6 +770,7 @@ async function requestClose() {
     activateTab(tab);
     if (!(await ensureCanDiscard(tab))) return;
   }
+  closingWindow = true;
   window.api.closeConfirmed();
 }
 
@@ -668,9 +847,7 @@ window.addEventListener(
 $('#btn-new').addEventListener('click', newDoc);
 $('#btn-open').addEventListener('click', openDialog);
 $('#btn-save').addEventListener('click', () => save());
-$('#tab-new').addEventListener('click', newDoc);
-$('#welcome-open').addEventListener('click', openDialog);
-$('#welcome-new').addEventListener('click', newDoc);
+$('#tab-new').addEventListener('click', showStartPage);
 els.btnPreview.addEventListener('click', togglePreviewStyle);
 outlineEls.toggle.addEventListener('click', toggleOutline);
 $('#outline-close').addEventListener('click', () => setOutlineVisible(false));
@@ -678,7 +855,7 @@ els.modeButtons.forEach((b) => b.addEventListener('click', () => setMode(b.datas
 
 // Двойной клик по пустому месту панели вкладок — новый документ.
 els.tabs.addEventListener('dblclick', (e) => {
-  if (e.target === els.tabs) newDoc();
+  if (e.target === els.tabs) showStartPage();
 });
 // Колесо мыши прокручивает панель вкладок по горизонтали.
 els.tabs.addEventListener(
@@ -696,6 +873,8 @@ window.api.onMenu(async (action) => {
   switch (action) {
     case 'new':
       return newDoc();
+    case 'start-page':
+      return showStartPage();
     case 'open':
       return openDialog();
     case 'save':
@@ -713,7 +892,7 @@ window.api.onMenu(async (action) => {
     case 'request-close':
       return requestClose();
     case 'reveal':
-      return active && window.api.reveal(active.path);
+      return isDoc(active) && window.api.reveal(active.path);
     case 'mode-view':
       return setMode('view');
     case 'mode-wysiwyg':
@@ -721,7 +900,7 @@ window.api.onMenu(async (action) => {
     case 'mode-markdown':
       return setMode('markdown');
     case 'toggle-preview':
-      if (active && active.mode === 'markdown') togglePreviewStyle();
+      if (isDoc(active) && active.mode === 'markdown') togglePreviewStyle();
       return;
     case 'toggle-outline':
       return toggleOutline();
@@ -738,4 +917,5 @@ try {
   /* по умолчанию панель видна */
 }
 setOutlineVisible(outlineVisible);
-updateChrome();
+// При запуске показываем стартовую страницу; файлы из командной строки её заменят.
+showStartPage();

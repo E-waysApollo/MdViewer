@@ -34,7 +34,7 @@
 
     <div id="tabbar" class="tabbar hidden">
       <div id="tabs" class="tabs" role="tablist" aria-label="Открытые документы"></div>
-      <button id="tab-new" class="tab-new" title="Новый документ (Ctrl+N)" aria-label="Новый документ">+</button>
+      <button id="tab-new" class="tab-new" title="Начальная страница: недавние документы (Ctrl+T)" aria-label="Открыть начальную страницу">+</button>
     </div>
 
     <main id="workspace">
@@ -49,15 +49,6 @@
 
       <!-- Сюда добавляются области документов — по одной на вкладку -->
       <div id="panes"></div>
-
-      <div id="welcome" class="welcome">
-        <h1>MD Viewer</h1>
-        <p>Откройте Markdown-файл (<kbd>Ctrl</kbd>+<kbd>O</kbd>) или перетащите его в окно.</p>
-        <p>
-          <button id="welcome-open">Открыть файл…</button>
-          <button id="welcome-new">Создать новый</button>
-        </p>
-      </div>
 
       <div id="drop-overlay" class="drop-overlay hidden">Отпустите, чтобы открыть файл</div>
     </main>

@@ -15,6 +15,61 @@ let isDirty = false;
 let forceClose = false;
 let pendingFiles = findFileArgs(process.argv);
 
+// Для тестов: отдельная папка данных, чтобы не трогать настоящий список недавних.
+if (process.env.MDV_USER_DATA) app.setPath('userData', process.env.MDV_USER_DATA);
+
+// ---------- Недавние документы ----------
+// Хранятся в %APPDATA%\MD Viewer\recent.json: [{ path, openedAt }], новые сверху.
+
+const RECENT_LIMIT = 30;
+let recent = null;
+let recentSaveTimer = null;
+
+function recentFile() {
+  return path.join(app.getPath('userData'), 'recent.json');
+}
+
+async function loadRecent() {
+  if (recent) return recent;
+  try {
+    const data = JSON.parse(await fs.readFile(recentFile(), 'utf8'));
+    recent = Array.isArray(data) ? data.filter((r) => r && typeof r.path === 'string') : [];
+  } catch {
+    recent = [];
+  }
+  return recent;
+}
+
+function persistRecent() {
+  clearTimeout(recentSaveTimer);
+  recentSaveTimer = setTimeout(async () => {
+    try {
+      await fs.mkdir(path.dirname(recentFile()), { recursive: true });
+      await fs.writeFile(recentFile(), JSON.stringify(recent, null, 2), 'utf8');
+    } catch {
+      /* не удалось записать — список просто не сохранится */
+    }
+  }, 200);
+}
+
+function sameFile(a, b) {
+  return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+}
+
+async function rememberRecent(filePath) {
+  app.addRecentDocument(filePath); // список переходов Windows (правый клик по значку)
+  const list = await loadRecent();
+  const abs = path.resolve(filePath);
+  recent = [{ path: abs, openedAt: Date.now() }, ...list.filter((r) => !sameFile(r.path, abs))].slice(0, RECENT_LIMIT);
+  persistRecent();
+}
+
+async function forgetRecent(filePath) {
+  const list = await loadRecent();
+  recent = filePath ? list.filter((r) => !sameFile(r.path, filePath)) : [];
+  persistRecent();
+}
+
 function findFileArgs(argv) {
   // Первый аргумент — exe (и в dev-режиме ещё путь к приложению), собираем все md-файлы.
   const args = argv.slice(app.isPackaged ? 1 : 2);
@@ -99,7 +154,7 @@ async function readDoc(filePath) {
 async function openPath(filePath) {
   try {
     const doc = await readDoc(filePath);
-    app.addRecentDocument(doc.path);
+    rememberRecent(doc.path);
     mainWindow.webContents.send('open-doc', doc);
   } catch (err) {
     dialog.showErrorBox('Не удалось открыть файл', `${filePath}\n\n${err.message}`);
@@ -116,6 +171,7 @@ function buildMenu() {
       label: 'Файл',
       submenu: [
         { label: 'Новый', accelerator: 'CmdOrCtrl+N', click: () => send('new') },
+        { label: 'Начальная страница', accelerator: 'CmdOrCtrl+T', click: () => send('start-page') },
         { label: 'Открыть…', accelerator: 'CmdOrCtrl+O', click: () => send('open') },
         { type: 'separator' },
         { label: 'Сохранить', accelerator: 'CmdOrCtrl+S', click: () => send('save') },
@@ -193,7 +249,7 @@ ipcMain.handle('dialog:open', async () => {
   for (const p of filePaths) {
     try {
       const doc = await readDoc(p);
-      app.addRecentDocument(doc.path);
+      rememberRecent(doc.path);
       docs.push(doc);
     } catch (err) {
       dialog.showErrorBox('Не удалось открыть файл', `${p}\n\n${err.message}`);
@@ -205,7 +261,7 @@ ipcMain.handle('dialog:open', async () => {
 ipcMain.handle('file:read', async (_e, filePath) => {
   try {
     const doc = await readDoc(filePath);
-    app.addRecentDocument(doc.path);
+    rememberRecent(doc.path);
     return doc;
   } catch (err) {
     dialog.showErrorBox('Не удалось открыть файл', `${filePath}\n\n${err.message}`);
@@ -227,7 +283,7 @@ ipcMain.handle('file:save', async (_e, { filePath, content, eol, saveAs, suggest
   try {
     const out = eol === '\r\n' ? content.replace(/\r?\n/g, '\r\n') : content;
     await fs.writeFile(target, out, 'utf8');
-    app.addRecentDocument(target);
+    rememberRecent(target);
     return {
       path: target,
       name: path.basename(target),
@@ -240,6 +296,24 @@ ipcMain.handle('file:save', async (_e, { filePath, content, eol, saveAs, suggest
 });
 
 ipcMain.handle('confirm-discard', (_e, name) => askSaveChanges(name));
+
+ipcMain.handle('recent:list', async () => {
+  const list = await loadRecent();
+  return Promise.all(
+    list.map(async (r) => {
+      let exists = true;
+      try {
+        await fs.access(r.path);
+      } catch {
+        exists = false;
+      }
+      return { path: r.path, name: path.basename(r.path), dir: path.dirname(r.path), openedAt: r.openedAt, exists };
+    })
+  );
+});
+
+ipcMain.handle('recent:remove', (_e, p) => forgetRecent(p));
+ipcMain.handle('recent:clear', () => forgetRecent(null));
 
 ipcMain.on('set-dirty', (_e, dirty) => {
   isDirty = !!dirty;
