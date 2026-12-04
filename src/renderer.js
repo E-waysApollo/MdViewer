@@ -80,8 +80,14 @@ function createTab(doc, mode = 'view') {
   tab.root = document.createElement('div');
   tab.root.className = 'doc';
   tab.root.innerHTML = `
-    <section class="pane viewer-wrap"><article class="viewer"></article></section>
-    <section class="pane editor-wrap hidden"><div class="editor-host"></div></section>`;
+    <div class="doc-banner hidden" role="alert"></div>
+    <div class="doc-body">
+      <section class="pane viewer-wrap"><article class="viewer"></article></section>
+      <section class="pane editor-wrap hidden"><div class="editor-host"></div></section>
+    </div>`;
+  tab.bannerEl = tab.root.querySelector('.doc-banner');
+  tab.diskText = doc.content; // что сейчас лежит на диске (для сравнения при изменениях извне)
+  tab.diskState = null; // null | 'conflict' | 'deleted'
   tab.viewerWrap = tab.root.querySelector('.viewer-wrap');
   tab.viewerEl = tab.root.querySelector('.viewer');
   tab.editorWrap = tab.root.querySelector('.editor-wrap');
@@ -130,6 +136,7 @@ function createTab(doc, mode = 'view') {
   updateTabLabel(tab);
   activateTab(tab);
   setMode(mode);
+  syncWatches();
   return tab;
 }
 
@@ -337,6 +344,7 @@ async function closeTab(tab) {
     if (next) activateTab(next);
   }
   reportDirty();
+  syncWatches();
   // Закрыли последнюю вкладку — показываем стартовую страницу.
   if (!tabs.length && !closingWindow) showStartPage();
   else updateChrome();
@@ -364,8 +372,167 @@ function isPristine(tab) {
 
 function updateTabLabel(tab) {
   tab.tabEl.querySelector('.tab-name').textContent = tab.name;
-  tab.tabEl.title = tab.path || 'Новый документ (не сохранён)';
+  let title = tab.path || 'Новый документ (не сохранён)';
+  if (tab.diskState === 'conflict') title += '\nФайл изменён на диске другой программой';
+  if (tab.diskState === 'deleted') title += '\nФайл удалён или перемещён';
+  tab.tabEl.title = title;
   tab.tabEl.classList.toggle('dirty', tab.dirty);
+  tab.tabEl.classList.toggle('disk-alert', !!tab.diskState);
+}
+
+// ---------- Изменения файла на диске ----------
+
+// Сообщаем главному процессу, за какими файлами следить.
+function syncWatches() {
+  window.api.watchFiles(tabs.filter((t) => isDoc(t) && t.path).map((t) => t.path));
+}
+
+// Подменяет содержимое вкладки текстом с диска, сохраняя режим, прокрутку и курсор.
+function reloadTab(tab, content, eol) {
+  const viewerTop = tab.viewerWrap.scrollTop;
+  const editorTop = tab.editor.getScrollTop();
+  let selection = null;
+  try {
+    selection = tab.editor.getSelection();
+  } catch {
+    /* нет выделения */
+  }
+
+  tab.editor.setMarkdown(content, false);
+  tab.baseline = tab.editor.getMarkdown();
+  tab.diskText = content;
+  if (eol) tab.eol = eol;
+  tab.dirty = false;
+  setDiskState(tab, null);
+  reportDirty();
+  renderViewer(tab);
+
+  tab.viewerWrap.scrollTop = viewerTop;
+  tab.editor.setScrollTop(editorTop);
+  if (selection && tab.mode === 'markdown') {
+    try {
+      tab.editor.setSelection(selection[0], selection[0]);
+    } catch {
+      /* строки больше нет — курсор останется в начале */
+    }
+  }
+  if (tab === active) updateChrome();
+}
+
+function setDiskState(tab, state, pending = null) {
+  tab.diskState = state;
+  tab.pendingDisk = pending;
+  updateTabLabel(tab);
+  renderBanner(tab);
+}
+
+function renderBanner(tab) {
+  const el = tab.bannerEl;
+  if (!tab.diskState) {
+    el.classList.add('hidden');
+    el.replaceChildren();
+    return;
+  }
+  const conflict = tab.diskState === 'conflict';
+  el.className = `doc-banner ${conflict ? 'warn' : 'error'}`;
+  el.innerHTML = `
+    <span class="doc-banner-icon" aria-hidden="true">${conflict ? '⟳' : '!'}</span>
+    <span class="doc-banner-text"></span>
+    <span class="doc-banner-actions"></span>`;
+  el.querySelector('.doc-banner-text').textContent = conflict
+    ? 'Файл изменён на диске другой программой, а у вас есть несохранённые правки.'
+    : 'Файл удалён или перемещён. Ваш текст остался во вкладке.';
+
+  const actions = el.querySelector('.doc-banner-actions');
+  const button = (label, onClick, primary = false) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    if (primary) b.className = 'primary';
+    b.addEventListener('click', onClick);
+    actions.append(b);
+  };
+
+  if (conflict) {
+    button('Загрузить с диска', () => {
+      if (window.confirm(`Загрузить версию с диска? Ваши несохранённые правки в «${tab.name}» будут заменены.\n(Их можно вернуть через Ctrl+Z.)`)) {
+        reloadTab(tab, tab.pendingDisk.content, tab.pendingDisk.eol);
+        showToast(`«${tab.name}» загружен с диска`);
+      }
+    }, true);
+    button('Оставить мои правки', () => {
+      // Версия на диске учтена: при сохранении она будет перезаписана вашим текстом.
+      tab.diskText = tab.pendingDisk.content;
+      setDiskState(tab, null);
+    });
+  } else {
+    button('Сохранить сюда же', () => save(tab), true);
+    button('Сохранить как…', () => save(tab, true));
+    button('Закрыть вкладку', () => closeTab(tab));
+  }
+}
+
+// Главный процесс сообщил, что файл изменился (или пропал).
+function onDiskChange(info) {
+  const tab = findTabByPath(info.path);
+  if (!isDoc(tab)) return;
+
+  if (info.deleted) {
+    if (tab.diskState !== 'deleted') setDiskState(tab, 'deleted');
+    return;
+  }
+  if (info.content === tab.diskText) {
+    // Содержимое прежнее (например, это наше же сохранение) или файл вернулся на место.
+    if (tab.diskState === 'deleted') setDiskState(tab, null);
+    return;
+  }
+  if (tab.diskState === 'conflict' && tab.pendingDisk && tab.pendingDisk.content === info.content) return;
+
+  if (!tab.dirty) {
+    reloadTab(tab, info.content, info.eol);
+    showToast(`«${tab.name}» обновлён: файл изменён на диске`);
+  } else {
+    setDiskState(tab, 'conflict', { content: info.content, eol: info.eol });
+  }
+}
+
+// Ручное обновление (F5 / кнопка ⟳).
+async function reloadFromDisk(tab = active) {
+  if (!isDoc(tab)) return;
+  if (!tab.path) {
+    showToast('Документ ещё не сохранён — перечитывать нечего');
+    return;
+  }
+  const info = await window.api.peekFile(tab.path);
+  if (!info) return;
+  if (info.deleted) {
+    setDiskState(tab, 'deleted');
+    return;
+  }
+  if (tab.dirty && !window.confirm(`Перечитать «${tab.name}» с диска? Несохранённые правки будут заменены.\n(Их можно вернуть через Ctrl+Z.)`)) {
+    return;
+  }
+  reloadTab(tab, info.content, info.eol);
+  showToast(`«${tab.name}» перечитан с диска`);
+}
+
+// Подстраховка: при возврате в окно проверяем все файлы (вдруг событие слежения потерялось).
+let focusCheckAt = 0;
+window.addEventListener('focus', async () => {
+  if (Date.now() - focusCheckAt < 1000) return;
+  focusCheckAt = Date.now();
+  for (const tab of tabs.filter((t) => isDoc(t) && t.path)) {
+    const info = await window.api.peekFile(tab.path);
+    if (info) onDiskChange(info);
+  }
+});
+
+let toastTimer = null;
+function showToast(text) {
+  const el = $('#toast');
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
 }
 
 // ---------- Общие элементы окна ----------
@@ -381,6 +548,7 @@ function updateChrome() {
     b.disabled = !isDoc(tab);
   });
   $('#btn-save').disabled = !isDoc(tab);
+  $('#btn-reload').disabled = !isDoc(tab) || !tab.path;
   els.btnPreview.classList.toggle('hidden', mode !== 'markdown');
   els.btnPreview.textContent = settings.previewStyle === 'vertical' ? 'Превью: рядом' : 'Превью: вкладкой';
 
@@ -732,14 +900,32 @@ async function openPath(p) {
 
 async function save(tab = active, saveAs = false) {
   if (!isDoc(tab)) return false;
+  const content = tab.editor.getMarkdown();
+
+  // Не затираем молча чужие изменения: файл мог поменяться после открытия.
+  if (tab.path && !saveAs) {
+    const disk = await window.api.peekFile(tab.path);
+    if (disk && !disk.deleted && disk.content !== tab.diskText && disk.content !== content) {
+      activateTab(tab);
+      const overwrite = window.confirm(
+        `Файл «${tab.name}» изменён на диске другой программой.\n\nПерезаписать его вашей версией?\n(«Отмена» — ничего не сохранять и решить на панели над документом.)`
+      );
+      if (!overwrite) {
+        setDiskState(tab, 'conflict', { content: disk.content, eol: disk.eol });
+        return false;
+      }
+    }
+  }
+
   const res = await window.api.saveFile({
     filePath: tab.path,
-    content: tab.editor.getMarkdown(),
+    content,
     eol: tab.eol,
     saveAs,
     suggestedName: tab.name,
   });
   if (!res) return false;
+  tab.diskText = content;
 
   // Если файл сохранили поверх другого открытого — закрываем ту вкладку, чтобы не было дублей.
   const twin = findTabByPath(res.path);
@@ -752,7 +938,9 @@ async function save(tab = active, saveAs = false) {
   tab.name = res.name;
   tab.dirUrl = res.dirUrl;
   if (tab === active) setDocBase(res.dirUrl);
+  setDiskState(tab, null);
   setClean(tab);
+  syncWatches();
   return true;
 }
 
@@ -848,6 +1036,8 @@ $('#btn-new').addEventListener('click', newDoc);
 $('#btn-open').addEventListener('click', openDialog);
 $('#btn-save').addEventListener('click', () => save());
 $('#tab-new').addEventListener('click', showStartPage);
+$('#btn-reload').addEventListener('click', () => reloadFromDisk());
+window.api.onFileChanged(onDiskChange);
 els.btnPreview.addEventListener('click', togglePreviewStyle);
 outlineEls.toggle.addEventListener('click', toggleOutline);
 $('#outline-close').addEventListener('click', () => setOutlineVisible(false));
@@ -891,6 +1081,8 @@ window.api.onMenu(async (action) => {
       return cycleTab(-1);
     case 'request-close':
       return requestClose();
+    case 'reload':
+      return reloadFromDisk();
     case 'reveal':
       return isDoc(active) && window.api.reveal(active.path);
     case 'mode-view':

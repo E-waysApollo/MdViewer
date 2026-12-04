@@ -182,6 +182,7 @@ function buildMenu() {
         { label: 'Следующая вкладка', accelerator: 'Ctrl+Tab', click: () => send('next-tab') },
         { label: 'Предыдущая вкладка', accelerator: 'Ctrl+Shift+Tab', click: () => send('prev-tab') },
         { type: 'separator' },
+        { label: 'Перечитать с диска', accelerator: 'F5', click: () => send('reload') },
         { label: 'Показать в проводнике', click: () => send('reveal') },
         { type: 'separator' },
         { label: 'Выход', accelerator: 'Alt+F4', role: 'close' },
@@ -310,6 +311,97 @@ ipcMain.handle('recent:list', async () => {
       return { path: r.path, name: path.basename(r.path), dir: path.dirname(r.path), openedAt: r.openedAt, exists };
     })
   );
+});
+
+// ---------- Слежение за открытыми файлами ----------
+// Следим за папкой, а не за самим файлом: многие программы (и агенты) пишут
+// во временный файл и подменяют им исходный — наблюдатель за файлом это теряет.
+
+const dirWatchers = new Map(); // ключ папки -> { watcher, files: Map(имя в нижнем регистре -> путь) }
+const changeTimers = new Map(); // путь -> таймер (несколько событий подряд склеиваем)
+
+function dirKey(p) {
+  return path.resolve(p).toLowerCase();
+}
+
+// Текущее содержимое файла без побочных эффектов (null — файла нет).
+async function peekFile(filePath) {
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    const text = raw.replace(/^﻿/, '');
+    return { content: text.replace(/\r\n/g, '\n'), eol: /\r\n/.test(text) ? '\r\n' : '\n' };
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function notifyChanged(filePath) {
+  clearTimeout(changeTimers.get(filePath));
+  changeTimers.set(
+    filePath,
+    setTimeout(async () => {
+      changeTimers.delete(filePath);
+      if (!mainWindow) return;
+      try {
+        const doc = await peekFile(filePath);
+        mainWindow.webContents.send('file-changed', doc ? { path: filePath, ...doc } : { path: filePath, deleted: true });
+      } catch {
+        /* файл занят (ещё пишется) — придёт следующее событие */
+      }
+    }, 300)
+  );
+}
+
+function setWatchedFiles(paths) {
+  const wanted = new Map(); // ключ папки -> Map(имя -> путь)
+  for (const p of paths) {
+    const abs = path.resolve(p);
+    const key = dirKey(path.dirname(abs));
+    if (!wanted.has(key)) wanted.set(key, { dir: path.dirname(abs), files: new Map() });
+    wanted.get(key).files.set(path.basename(abs).toLowerCase(), abs);
+  }
+
+  for (const [key, w] of dirWatchers) {
+    if (!wanted.has(key)) {
+      w.watcher.close();
+      dirWatchers.delete(key);
+    }
+  }
+
+  for (const [key, { dir, files }] of wanted) {
+    const existing = dirWatchers.get(key);
+    if (existing) {
+      existing.files = files;
+      continue;
+    }
+    try {
+      const entry = { files };
+      entry.watcher = require('fs').watch(dir, { persistent: false }, (_type, filename) => {
+        if (!filename) return;
+        const target = entry.files.get(String(filename).toLowerCase());
+        if (target) notifyChanged(target);
+      });
+      entry.watcher.on('error', () => {
+        entry.watcher.close();
+        dirWatchers.delete(key);
+      });
+      dirWatchers.set(key, entry);
+    } catch {
+      /* папка недоступна — останется проверка при возврате в окно */
+    }
+  }
+}
+
+ipcMain.on('watch:set', (_e, paths) => setWatchedFiles(Array.isArray(paths) ? paths : []));
+
+ipcMain.handle('file:peek', async (_e, filePath) => {
+  try {
+    const doc = await peekFile(filePath);
+    return doc ? { path: filePath, ...doc } : { path: filePath, deleted: true };
+  } catch {
+    return null; // не удалось прочитать — ничего не сообщаем
+  }
 });
 
 ipcMain.handle('recent:remove', (_e, p) => forgetRecent(p));
